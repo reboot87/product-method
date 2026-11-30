@@ -1,0 +1,31 @@
+# {{product}} · 基于 product-method 框架
+
+本产品由脚手架从通用框架生成。框架内核在 `framework/`，业务逻辑在 `include/{{name}}/` 与 `src/{{name}}/`。
+
+## 快速开始
+
+```bash
+toolchain/scripts/build.sh release     # Linux/macOS/Git Bash
+toolchain/scripts/build.ps1 -Preset release  # Windows PowerShell
+```
+
+## 分层约定
+
+```
+include/{{name}}/interfaces   接入层：CLI / HTTP 控制器，调用用例
+include/{{name}}/application  用例编排：一个方法 = 一个用户动作
+include/{{name}}/domain       领域核心：实体、值对象、领域服务、仓储接口
+framework/                     通用内核：Result/JSON/HTTP/SDK/配置/日志（勿修改）
+```
+
+依赖方向：interfaces → application → domain ← infrastructure。
+业务代码只依赖 framework 的通用能力，不依赖具体产品。
+
+## 扩展步骤
+
+1. 编辑 `include/{{name}}/domain/{{name}}.hpp` 定义实体。
+2. 编辑 `include/{{name}}/application/{{name}}_use_case.hpp` 编排用例。
+3. 编辑 `include/{{name}}/interfaces/{{name}}_controller.hpp` 注册路由。
+4. 在 `CMakeLists.txt` 的 `app_lib` 中登记新增的 .cpp。
+
+模板位于原框架的 `templates/` 目录，可随时复制新模板。

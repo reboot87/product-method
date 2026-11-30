@@ -1,0 +1,22 @@
+#pragma once
+
+#include "framework/net/auth.hpp"
+#include "framework/net/http.hpp"
+#include "framework/net/router.hpp"
+
+namespace {{name}}::interfaces {
+
+// 【控制器模板】只做协议转换：鉴权在入口拦截，错误码映射为 HTTP 状态
+class {{Name}}Controller {
+public:
+    explicit {{Name}}Controller(fw::BearerAuth& auth) : auth_(auth) {}
+
+    void register_routes(fw::Router& router);
+
+private:
+    fw::HttpResponse handle(const fw::RouteContext& ctx);
+
+    fw::BearerAuth& auth_;
+};
+
+} // namespace {{name}}::interfaces

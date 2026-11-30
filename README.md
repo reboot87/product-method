@@ -1,0 +1,138 @@
+# product-method · C++ 产品实现框架（从 0 到 1）
+
+一套以**零第三方依赖为默认**的 C++20 产品框架（可选 Asio 网络后端，vendor 固定版本）：通用内核在 `framework/`，示例业务在 `examples/task/`。同一套业务代码同时驱动**终端 CLI**、**多传输服务端**和**独立 SDK 客户端**——通信方式可插拔（HTTP / TCP / 命名管道 / 父子进程 stdio / 进程内直连），网络后端也可插拔（Native IOCP/epoll 或 Asio `io_context`），带完整基建和脚手架生成器，**任何产品都能沿用**。
+
+> 想知道怎么把这套框架用到你的新产品？看 **[FRAMEWORK.md](FRAMEWORK.md)**（内核说明 + 三种复用方式）。
+> 一键生成新产品：`python tools/scaffold.py <产品名> <输出目录>`。
+
+## 快速开始
+
+```bash
+toolchain/scripts/build.sh release          # 一键：配置 + 编译 + 测试（bash）
+toolchain/scripts/build.ps1 -Preset release # 一键（Windows PowerShell）
+```
+
+或手动：
+
+```bash
+cmake --preset dev          # 配置（Ninja + Debug + Sanitizers）
+cmake --build --preset dev  # 编译
+ctest --preset dev          # 跑测试：native 与 asio 两套网络后端各一遍
+```
+
+切换网络后端（业务代码零改动）：
+
+```bash
+cmake --preset release -DFW_NET_BACKEND=asio   # 编译期默认
+```
+
+```cpp
+fw::set_net_backend(fw::NetBackend::Asio);     // 运行期覆盖（创建传输前调用）
+```
+
+终端程序：
+
+```bash
+./build/dev/bin/task-cli.exe add "写方案"
+./build/dev/bin/task-cli.exe list
+./build/dev/bin/task-cli.exe done 1
+```
+
+服务端程序（默认 `127.0.0.1:8080`，token 为 `dev-token`）：
+
+```bash
+./build/dev/bin/task-server.exe
+curl -H "Authorization: Bearer dev-token" http://127.0.0.1:8080/api/tasks
+```
+
+C/S 交互——**通信方式可插拔**，服务端同时监听多种传输（配置 `server.endpoints`），客户端用 `--endpoint` 任选：
+
+```bash
+./build/dev/bin/task-server.exe                         # 同时挂 HTTP + TCP + 命名管道
+./build/dev/bin/task-client.exe ping                    # 默认 HTTP
+./build/dev/bin/task-client.exe --endpoint tcp://127.0.0.1:19090 ping
+./build/dev/bin/task-client.exe --endpoint pipe://product-method list
+./build/dev/bin/task-cli.exe --remote --endpoint tcp://127.0.0.1:19090 done 1
+./build/dev/bin/task-cli.exe list                       # 本地模式（文件存储，不加 --remote）
+```
+
+统一信封 `{"code","message","data"}`，业务错误码与传输方式无关——换传输不改一行业务代码。**同步与异步双模式**（`call / call_async / call_with`）对所有传输一致，语义完全相同。方法论详见 **[FRAMEWORK.md](FRAMEWORK.md)** 第二章。
+
+**超时与取消**：所有客户端入口都接受 `CallContext`——不限时/限时、不可取消/可取消自由组合；取消只在请求送达前生效，排队/连接/发送中的阻塞 I/O 会被 `cancel()` 真正唤醒（Windows 用 `CancelIoEx`，POSIX 用 `shutdown`）：
+
+```cpp
+auto client = fw::ApiClient::from_endpoint("tcp://127.0.0.1:19090", "dev-token").value();
+
+// 同步限时：deadline 覆盖连接+发送+等待响应全程，超时返回 ErrorCode::Timeout
+auto r = client.call("GET", "/api/tasks", {}, {.timeout = std::chrono::seconds(3)});
+
+// 异步可取消：任意线程触发，future 很快给出 ErrorCode::Cancelled
+auto token = std::make_shared<fw::CancellationToken>();
+auto future = client.call_async("GET", "/api/tasks", {}, {.cancel = token});
+token->cancel();
+```
+
+方法论详见 **[FRAMEWORK.md](FRAMEWORK.md)** 4.5 节。
+
+> **语义边界**：取消只在请求送达服务端前生效（排队/连接/发送阶段），请求已送达后取消无效——服务端可能已在处理，只能等响应或超时。超时消息区分"未送达（可安全重试）"与"已送达（结果未知）"。框架为每次调用自动注入 `X-Request-Id` 并在响应中回显，超时后可凭此 ID 到服务端对账；业务级重试/取消/补偿的设计方法见 **[FRAMEWORK.md](FRAMEWORK.md)** 4.5/4.6 节。
+
+**进程间 RPC**：同机独立进程用 `pipe://`；跨机用 `tcp://`；主程序拉起 helper 子进程用 `stdio://`（LSP 模式，零端口零命名，EOF 即优雅退出）：
+
+```cpp
+// 父进程：拉起子进程并直接得到可包进 ApiClient 的传输
+auto rpc = fw::StdioClientTransport::spawn("helper.exe --worker").value();
+fw::ApiClient client(std::move(rpc), "dev-token");
+auto tasks = client.get("/api/tasks");     // 信封语义与其他传输完全一致
+
+// 子进程：server.listen("stdio://") 后 wait()，EOF 自然退出
+```
+
+设计方法（选型 / 握手 / 单通道串行化契约 / 崩溃检测）详见 **[FRAMEWORK.md](FRAMEWORK.md)** 2.11 节。
+
+## 分层与依赖方向
+
+```
+interfaces  (CLI 解析 / HTTP 控制器)   ← 外界请求入口
+    ↓
+application (用例编排 / DTO)           ← 一个方法 = 一个用户动作
+    ↓
+domain      (实体 / 值对象 / 领域服务)  ← 纯业务规则，零技术依赖
+    ↑
+infrastructure (仓储 / HTTP / 鉴权 / 配置) ← 实现 domain 定义的接口
+
+shared      (Result / Error / Log / Config) ← 所有层可用
+```
+
+**铁律**：
+- 依赖只能自上而下；domain 不 include 任何 infrastructure 的东西。
+- 仓储接口定义在 domain，实现放在 infrastructure —— 换数据库不改业务代码。
+- 外界只能接触 interfaces，不能绕过用例直接改领域对象。
+
+## 目录结构
+
+```
+include/app/          所有头文件，按层分目录
+src/                  实现文件，与 include 一一对应
+apps/                 组合根：cli_main.cpp / server_main.cpp
+tests/                零依赖测试框架 + 三层测试
+templates/            新增实体/用例/控制器的填写模板
+config/               配置文件（环境变量可覆盖）
+docker/               多阶段构建 Dockerfile
+.github/workflows/    CI
+cmake/                编译警告、Sanitizer 配置
+```
+
+## 关键设计决策
+
+| 关注点 | 做法 | 为什么 |
+|--------|------|--------|
+| 错误处理 | `Result<T>` 显式返回，不用异常控制流程 | 调用方必须处理，编译期可追踪 |
+| 依赖注入 | 组合根手动装配 | 无框架依赖，依赖关系一目了然 |
+| 存储 | 仓储接口 + 内存/文件双实现 | 演示"换实现不改上层" |
+| HTTP | 原生 socket 自实现，Pimpl 隐藏平台细节 | 离线可编译，Windows/POSIX 通吃 |
+| 配置 | 文件 + 环境变量覆盖 | 容器化部署标配 |
+| 测试 | 自研宏 + 全局注册 | 无 gtest 依赖也能跑单测 |
+
+## 如何扩展
+
+见 `templates/README.md`。三步复制模板，补实现，登记 CMake。

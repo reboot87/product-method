@@ -1,0 +1,32 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include "framework/core/result.hpp"
+
+namespace {{name}}::domain {
+
+// 【实体模板】要点：1) 强类型 ID  2) 不变量在构造时校验  3) 不依赖任何基础设施
+struct {{Name}}Id {
+    std::uint64_t value{0};
+    // 不用 `= default`（C++20 defaulted comparison，GCC 10+ 才支持）
+    friend bool operator==({{Name}}Id a, {{Name}}Id b) noexcept { return a.value == b.value; }
+};
+
+class {{Name}} {
+public:
+    static fw::Result<{{Name}}> create({{Name}}Id id, std::string name);
+
+    {{Name}}Id id() const noexcept { return id_; }
+    const std::string& name() const noexcept { return name_; }
+
+private:
+    {{Name}}({{Name}}Id id, std::string name)
+        : id_(id), name_(std::move(name)) {}
+
+    {{Name}}Id id_;
+    std::string name_;
+};
+
+} // namespace {{name}}::domain

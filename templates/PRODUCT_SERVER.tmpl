@@ -1,0 +1,74 @@
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "framework/core/config.hpp"
+#include "framework/core/log.hpp"
+#include "framework/net/auth.hpp"
+#include "framework/net/envelope.hpp"
+#include "framework/net/router.hpp"
+#include "framework/net/transport.hpp"
+
+namespace {
+
+std::vector<std::string> split_list(std::string_view text) {
+    std::vector<std::string> items;
+    std::size_t start = 0;
+    while (start < text.size()) {
+        const auto comma = text.find(',', start);
+        const auto end = comma == std::string_view::npos ? text.size() : comma;
+        const auto part = text.substr(start, end - start);
+        const auto first = part.find_first_not_of(" \t");
+        if (first != std::string_view::npos) {
+            const auto last = part.find_last_not_of(" \t");
+            items.emplace_back(part.substr(first, last - first + 1));
+        }
+        if (comma == std::string_view::npos) break;
+        start = comma + 1;
+    }
+    return items;
+}
+
+} // namespace
+
+// {{product}} 服务端入口：框架已就绪，在这里装配你的业务控制器。
+// 通信方式由 config/app.conf 的 server.endpoints 决定，可同时挂多种传输，
+// 业务路由完全不知道 HTTP/TCP/管道的存在。
+int main() {
+    fw::Config config;
+    config.load_file("config/app.conf");
+    config.load_environment();
+
+    fw::BearerAuth auth(config.get("auth.token", "dev-token"));
+
+    fw::Router router;
+    router.add("GET", "/health", [](const fw::RouteContext&) {
+        fw::Json data;
+        data["status"] = "ok";
+        data["product"] = "{{name}}";
+        return fw::Response::json(200, fw::ApiEnvelope::success(data).to_json().dump());
+    });
+
+    // TODO: 在这里注册你的业务路由
+    // YourController controller(use_cases, auth);
+    // controller.register_routes(router);
+
+    fw::Server server([&router](const fw::Request& request) {
+        fw::log_info("server", request.method + " " + request.path);
+        return router.dispatch(request);
+    });
+
+    auto endpoint_list = config.get("server.endpoints", "http://127.0.0.1:8080");
+    for (const auto& endpoint : split_list(endpoint_list)) {
+        std::string error;
+        if (!server.listen(endpoint, &error)) {
+            fw::log_error("server", "监听 " + endpoint + " 失败: " + error);
+            return 1;
+        }
+    }
+
+    fw::log_info("server", "{{name}} 服务就绪，已挂载 " +
+                               std::to_string(server.transport_count()) + " 种传输");
+    server.wait();
+    return 0;
+}

@@ -1,0 +1,105 @@
+cmake_minimum_required(VERSION 3.20)
+project(product_method VERSION 0.2.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
+
+include(cmake/Warnings.cmake)
+include(cmake/Sanitizers.cmake)
+
+# ============ 网络后端选择：native（IOCP/epoll）或 asio（vendor standalone） ============
+set(FW_NET_BACKEND "native" CACHE STRING "网络后端：native=IOCP/epoll，asio=standalone Asio")
+set_property(CACHE FW_NET_BACKEND PROPERTY STRINGS native asio)
+if(NOT FW_NET_BACKEND STREQUAL "native" AND NOT FW_NET_BACKEND STREQUAL "asio")
+    message(FATAL_ERROR "FW_NET_BACKEND 只能是 native 或 asio，当前: ${FW_NET_BACKEND}")
+endif()
+
+# ============ framework：可复用内核（产品无关） ============
+add_library(framework STATIC
+    framework/src/framework/core/log.cpp
+    framework/src/framework/core/config.cpp
+    framework/src/framework/core/platform.cpp
+    framework/src/framework/core/process.cpp
+    framework/src/framework/core/worker_pool.cpp
+    framework/src/framework/serial/json.cpp
+    framework/src/framework/net/http.cpp
+    framework/src/framework/net/codec.cpp
+    framework/src/framework/net/router.cpp
+    framework/src/framework/net/auth.cpp
+    framework/src/framework/net/transport.cpp
+    framework/src/framework/net/transport_tcp.cpp
+    framework/src/framework/net/reactor.cpp
+    framework/src/framework/net/client_reactor.cpp
+    framework/src/framework/net/asio_server_reactor.cpp
+    framework/src/framework/net/asio_client_reactor.cpp
+    framework/src/framework/net/net_backend.cpp
+    framework/src/framework/net/transport_pipe.cpp
+    framework/src/framework/net/transport_memory.cpp
+    framework/src/framework/net/transport_stdio.cpp
+    framework/src/framework/sdk/api_client.cpp
+    framework/src/framework/app/application.cpp
+)
+target_include_directories(framework PUBLIC framework/include)
+# Asio 只在 net 实现文件内使用，不泄漏到 domain/application/interfaces 的公开头。
+target_include_directories(framework SYSTEM PRIVATE third_party/asio/include)
+target_compile_definitions(framework PRIVATE ASIO_STANDALONE ASIO_NO_DEPRECATED)
+if(FW_NET_BACKEND STREQUAL "asio")
+    target_compile_definitions(framework PRIVATE FW_DEFAULT_NET_BACKEND_ASIO=1)
+endif()
+if(WIN32)
+    target_compile_definitions(framework PRIVATE _WIN32_WINNT=0x0A00)
+endif()
+target_compile_features(framework PUBLIC cxx_std_20)
+apply_project_warnings(framework)
+apply_sanitizers(framework)
+
+if(WIN32)
+    # mswsock：Asio 的 AcceptEx/GetAcceptExSockaddrs 在 MinGW 下需显式链接
+    target_link_libraries(framework PUBLIC ws2_32 shell32 mswsock)
+else()
+    # POSIX：NativeThread=std::thread，Asio io_context 也依赖 pthread。
+    # 显式链接，避免 glibc<2.34 上 undefined reference to pthread_*。
+    find_package(Threads REQUIRED)
+    target_link_libraries(framework PUBLIC Threads::Threads)
+endif()
+
+# ============ app_lib：示例业务（Task），依赖 framework ============
+add_library(app_lib STATIC
+    src/domain/domain_service.cpp
+    src/application/use_case.cpp
+    src/infrastructure/memory_repository.cpp
+    src/infrastructure/file_repository.cpp
+    src/interfaces/cli.cpp
+    src/interfaces/http_controller.cpp
+)
+target_include_directories(app_lib PUBLIC include)
+target_link_libraries(app_lib PUBLIC framework)
+apply_project_warnings(app_lib)
+apply_sanitizers(app_lib)
+
+# ============ 可执行入口 ============
+add_executable(task-cli apps/cli_main.cpp)
+target_link_libraries(task-cli PRIVATE app_lib)
+apply_project_warnings(task-cli)
+apply_sanitizers(task-cli)
+
+add_executable(task-server apps/server_main.cpp)
+target_link_libraries(task-server PRIVATE app_lib)
+apply_project_warnings(task-server)
+apply_sanitizers(task-server)
+
+add_executable(task-client examples/task/apps/client_main.cpp)
+target_link_libraries(task-client PRIVATE framework)
+apply_project_warnings(task-client)
+apply_sanitizers(task-client)
+
+# ============ 测试 ============
+enable_testing()
+add_subdirectory(tests)
+
+message(STATUS "[${PROJECT_NAME}] ${CMAKE_PROJECT_VERSION} | ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")

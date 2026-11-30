@@ -1,0 +1,21 @@
+#pragma once
+
+#include <cstdint>
+
+#include "framework/core/result.hpp"
+
+namespace {{name}}::application {
+
+// 【用例模板】一个 public 方法 = 一个用户动作，只依赖领域抽象，返回 Result/DTO
+class {{Name}}UseCases {
+public:
+    // 注入你的仓储接口（定义在 domain 层）
+    // explicit {{Name}}UseCases({{name}}::domain::{{Name}}Repository& repo) : repo_(repo) {}
+
+    fw::Result<std::uint64_t> count_all() const;
+
+private:
+    // {{name}}::domain::{{Name}}Repository& repo_;
+};
+
+} // namespace {{name}}::application
