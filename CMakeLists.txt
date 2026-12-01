@@ -1,4 +1,6 @@
-cmake_minimum_required(VERSION 3.20)
+# WSL 20.04 自带 CMake 3.16；项目不使用 3.20+ 专有命令，保持 3.16 可配置。
+# 新版 CMake 的 --preset 流程仍由 CMakePresets.json 提供。
+cmake_minimum_required(VERSION 3.16)
 project(product_method VERSION 0.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)

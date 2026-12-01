@@ -535,7 +535,7 @@ if (parsed.ok()) {
 
 | 方式 | 命令 |
 |---|---|
-| 一键（bash） | `toolchain/scripts/build.sh [dev\|release]` |
+| 一键（bash） | `toolchain/scripts/build.sh [dev\|release\|linux\|macos\|mingw-cross]`；CMake < 3.21（如 WSL 20.04 自带 3.16）自动降级为直接配置，产物在 `build/wsl-<预设>-<后端>/bin/` |
 | 一键（PowerShell） | `toolchain/scripts/build.ps1 -Preset release` |
 | 环境探测 | `toolchain/scripts/detect-env.sh` 或 `.ps1` |
 | 跨平台预设 | `cmake --preset linux` / `macos` / `mingw-cross` |

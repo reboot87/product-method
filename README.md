@@ -12,6 +12,8 @@ toolchain/scripts/build.sh release          # 一键：配置 + 编译 + 测试�
 toolchain/scripts/build.ps1 -Preset release # 一键（Windows PowerShell）
 ```
 
+> WSL 20.04 自带 CMake 3.16，不支持 `--preset` / `ctest --test-dir`；`build.sh` 会自动降级为 `cmake -S/-B`，产物落在 `build/wsl-<preset>-<backend>/bin/`。用 `FW_NET_BACKEND=asio toolchain/scripts/build.sh release` 可切换编译期后端。
+
 或手动：
 
 ```bash
