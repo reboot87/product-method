@@ -54,6 +54,10 @@ Response serve_pipe_frame(const RequestHandler& handler, const std::string& fram
 
 PipeClientTransport::PipeClientTransport(std::string name) : name_(std::move(name)) {}
 
+PipeClientTransport::~PipeClientTransport() {
+    detail::shutdown_client_reactor(reactor_mutex_, reactor_);
+}
+
 std::string PipeClientTransport::endpoint() const { return "pipe://" + name_; }
 
 std::shared_ptr<detail::IClientReactor> PipeClientTransport::reactor() {

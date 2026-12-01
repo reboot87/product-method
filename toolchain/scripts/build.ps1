@@ -10,7 +10,11 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & cmake --build --preset $Preset
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-& ctest --preset $Preset --test-dir $Root --output-on-failure
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if ($Preset -eq 'mingw-cross') {
+    Write-Host "[build] cross-compiled binaries cannot run on this host; skipping ctest"
+} else {
+    & ctest --preset $Preset
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 Write-Host "[build] done. artifacts: $Root/build/$Preset/bin"

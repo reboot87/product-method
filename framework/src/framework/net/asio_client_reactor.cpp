@@ -114,12 +114,29 @@ std::wstring pipe_path(const std::string& name) {
 }
 #endif
 
+void complete_stopped(const std::shared_ptr<ClientRequest>& req) {
+    if (!req || req->done.exchange(true)) return;
+    if (req->on_complete) {
+        req->on_complete(make_error(ErrorCode::NetworkError, "客户端 reactor 已停止"));
+    }
+    // 不在 io 线程清空 reactor_keepalive：那会析构 reactor 并 join 当前线程。
+}
+
+bool rejected_before_io(const std::shared_ptr<ClientRequest>& req) {
+    const bool cancelled = req->cancel && req->cancel->is_cancelled() &&
+                           !req->delivered.load(std::memory_order_acquire);
+    return req->done.load(std::memory_order_acquire) || cancelled ||
+           detail::expired(req->deadline);
+}
+
 } // namespace
 
 struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
     struct State {
-        explicit State(asio::io_context& io) : timer(io) {}
+        explicit State(asio::io_context& io)
+            : strand(asio::make_strand(io)), timer(io) {}
 
+        asio::strand<asio::io_context::executor_type> strand;
         std::shared_ptr<ClientRequest> req;
         std::unique_ptr<IStream> stream;
         asio::steady_timer timer;
@@ -169,31 +186,29 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
             states_.clear();
         }
         for (auto& state : remaining) {
-            if (!state->req || state->req->done.exchange(true)) continue;
-            state->timer.cancel();
             if (state->stream) state->stream->close();
-            if (state->req->on_complete) {
-                state->req->on_complete(
-                    make_error(ErrorCode::NetworkError, "客户端 reactor 已停止"));
-            }
+            complete_stopped(state->req);
         }
+        std::vector<std::shared_ptr<ClientRequest>> queued;
         {
             std::lock_guard<fw::SpinLock> lock(queue_lock_);
+            for (auto& req : submissions_) queued.push_back(req);
             submissions_.clear();
         }
+        for (auto& req : queued) complete_stopped(req);
     }
 
     void submit(const std::shared_ptr<ClientRequest>& request) {
-        if (!request || !running_.load()) {
-            if (request && request->on_complete) {
-                request->on_complete(
-                    make_error(ErrorCode::NetworkError, "客户端 reactor 已停止"));
-            }
-            return;
-        }
+        if (!request) return;
+        bool rejected = false;
         {
             std::lock_guard<fw::SpinLock> lock(queue_lock_);
-            submissions_.push_back(request);
+            rejected = !running_.load(std::memory_order_acquire);
+            if (!rejected) submissions_.push_back(request);
+        }
+        if (rejected) {
+            complete_stopped(request);
+            return;
         }
         asio::post(io_, [weak = weak_from_this()] {
             if (auto self = weak.lock()) self->drain_submissions();
@@ -202,12 +217,23 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
 
     void drain_submissions() {
         for (;;) {
+            if (!running_.load(std::memory_order_acquire)) return;
             std::shared_ptr<ClientRequest> request;
             {
                 std::lock_guard<fw::SpinLock> lock(queue_lock_);
                 if (submissions_.empty()) return;
                 request = std::move(submissions_.back());
                 submissions_.pop_back();
+            }
+            if (rejected_before_io(request)) {
+                const bool cancelled = request->cancel &&
+                                       request->cancel->is_cancelled() &&
+                                       !request->delivered.load(std::memory_order_acquire);
+                auto state = std::make_shared<State>(io_);
+                state->req = request;
+                finish(state, fail_client_result(request,
+                           cancelled ? "调用已取消" : "请求超时"));
+                continue;
             }
             begin_request(std::move(request));
         }
@@ -234,7 +260,9 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
             }
             state->stream = std::make_unique<PipeStream>(io_, handle);
             state->connected = true;
-            post_write(state);
+            asio::post(state->strand, [weak = weak_from_this(), state] {
+                if (auto self = weak.lock()) self->post_write(state);
+            });
             return;
         }
 #endif
@@ -244,19 +272,21 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
             auto& socket = stream->socket;
             socket.async_connect(
                 asio::local::stream_protocol::endpoint(unix_socket_path(req->path)),
-                [weak = weak_from_this(), state, stream = std::move(stream)](
-                    const asio::error_code& connect_ec) mutable {
-                    auto self = weak.lock();
-                    if (!self) return;
-                    if (connect_ec) {
-                        self->finish(state,
-                                     fail_client_result(state->req, "连接服务端失败"));
-                        return;
-                    }
-                    state->stream = std::move(stream);
-                    state->connected = true;
-                    self->post_write(state);
-                });
+                asio::bind_executor(
+                    state->strand,
+                    [weak = weak_from_this(), state, stream = std::move(stream)](
+                        const asio::error_code& connect_ec) mutable {
+                        auto self = weak.lock();
+                        if (!self) return;
+                        if (connect_ec) {
+                            self->finish(state,
+                                         fail_client_result(state->req, "连接服务端失败"));
+                            return;
+                        }
+                        state->stream = std::move(stream);
+                        state->connected = true;
+                        self->post_write(state);
+                    }));
 #endif
             return;
         }
@@ -271,42 +301,45 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
         auto& socket = stream->socket;
         socket.async_connect(
             asio::ip::tcp::endpoint(address, req->port),
-            [weak = weak_from_this(), state, stream = std::move(stream)](
-                const asio::error_code& connect_ec) mutable {
-                auto self = weak.lock();
-                if (!self) return;
-                if (connect_ec) {
-                    self->finish(state, fail_client_result(state->req, "连接服务端失败"));
-                    return;
-                }
-                asio::error_code ignored;
-                stream->socket.set_option(asio::ip::tcp::no_delay(true), ignored);
-                state->stream = std::move(stream);
-                state->connected = true;
-                self->post_write(state);
-            });
+            asio::bind_executor(
+                state->strand,
+                [weak = weak_from_this(), state, stream = std::move(stream)](
+                    const asio::error_code& connect_ec) mutable {
+                    auto self = weak.lock();
+                    if (!self) return;
+                    if (connect_ec) {
+                        self->finish(state, fail_client_result(state->req, "连接服务端失败"));
+                        return;
+                    }
+                    asio::error_code ignored;
+                    stream->socket.set_option(asio::ip::tcp::no_delay(true), ignored);
+                    state->stream = std::move(stream);
+                    state->connected = true;
+                    self->post_write(state);
+                }));
     }
 
     void arm_timer(const std::shared_ptr<State>& state) {
         state->timer.expires_after(kTick);
         auto weak = weak_from_this();
-        state->timer.async_wait([weak, state](const asio::error_code& ec) {
-            if (ec) return;
-            auto self = weak.lock();
-            if (!self || state->req->done.load()) return;
-            const bool cancelled = state->req->cancel &&
-                                   state->req->cancel->is_cancelled() &&
-                                   !state->req->delivered.load();
-            if (cancelled) {
-                self->finish(state, fail_client_result(state->req, "调用已取消"));
-                return;
-            }
-            if (detail::expired(state->req->deadline)) {
-                self->finish(state, fail_client_result(state->req, "请求超时"));
-                return;
-            }
-            self->arm_timer(state);
-        });
+        state->timer.async_wait(asio::bind_executor(
+            state->strand, [weak, state](const asio::error_code& ec) {
+                if (ec) return;
+                auto self = weak.lock();
+                if (!self || state->req->done.load()) return;
+                const bool cancelled = state->req->cancel &&
+                                       state->req->cancel->is_cancelled() &&
+                                       !state->req->delivered.load();
+                if (cancelled) {
+                    self->finish(state, fail_client_result(state->req, "调用已取消"));
+                    return;
+                }
+                if (detail::expired(state->req->deadline)) {
+                    self->finish(state, fail_client_result(state->req, "请求超时"));
+                    return;
+                }
+                self->arm_timer(state);
+            }));
     }
 
     void post_write(const std::shared_ptr<State>& state) {
@@ -322,16 +355,18 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
         auto weak = weak_from_this();
         state->stream->async_write_some(
             asio::buffer(*buffer),
-            [weak, state, buffer](const asio::error_code& ec, std::size_t bytes) {
-                auto self = weak.lock();
-                if (!self || state->req->done.load()) return;
-                if (ec || bytes == 0) {
-                    self->finish(state, fail_client_result(state->req, "发送请求失败"));
-                    return;
-                }
-                state->req->sent += bytes;
-                self->post_write(state);
-            });
+            asio::bind_executor(
+                state->strand,
+                [weak, state, buffer](const asio::error_code& ec, std::size_t bytes) {
+                    auto self = weak.lock();
+                    if (!self || state->req->done.load()) return;
+                    if (ec || bytes == 0) {
+                        self->finish(state, fail_client_result(state->req, "发送请求失败"));
+                        return;
+                    }
+                    state->req->sent += bytes;
+                    self->post_write(state);
+                }));
     }
 
     void post_read(const std::shared_ptr<State>& state) {
@@ -341,30 +376,32 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
         auto weak = weak_from_this();
         state->stream->async_read_some(
             asio::buffer(*buffer),
-            [weak, state, buffer](const asio::error_code& ec, std::size_t bytes) {
-                auto self = weak.lock();
-                if (!self || state->req->done.load()) return;
-                if (ec || bytes == 0) {
-                    self->finish(state, fail_client_result(
-                                            state->req, "等待响应失败（对端关闭）"));
-                    return;
-                }
-                auto& request = state->req;
-                request->rx_buf.append(buffer->data(), bytes);
-                std::string frame;
-                bool fatal = false;
-                while (!fatal) {
-                    if (!request->extractor->extract(request->rx_buf, frame, fatal)) break;
-                    self->finish(state, Result<std::string>(frame));
-                    return;
-                }
-                if (fatal) {
-                    self->finish(state, make_error(ErrorCode::ProtocolError,
-                                                   "响应帧格式错误"));
-                    return;
-                }
-                self->post_read(state);
-            });
+            asio::bind_executor(
+                state->strand,
+                [weak, state, buffer](const asio::error_code& ec, std::size_t bytes) {
+                    auto self = weak.lock();
+                    if (!self || state->req->done.load()) return;
+                    if (ec || bytes == 0) {
+                        self->finish(state, fail_client_result(
+                                                state->req, "等待响应失败（对端关闭）"));
+                        return;
+                    }
+                    auto& request = state->req;
+                    request->rx_buf.append(buffer->data(), bytes);
+                    std::string frame;
+                    bool fatal = false;
+                    while (!fatal) {
+                        if (!request->extractor->extract(request->rx_buf, frame, fatal)) break;
+                        self->finish(state, Result<std::string>(frame));
+                        return;
+                    }
+                    if (fatal) {
+                        self->finish(state, make_error(ErrorCode::ProtocolError,
+                                                       "响应帧格式错误"));
+                        return;
+                    }
+                    self->post_read(state);
+                }));
     }
 
     void finish(const std::shared_ptr<State>& state, Result<std::string> result) {

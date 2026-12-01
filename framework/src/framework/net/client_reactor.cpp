@@ -38,6 +38,26 @@ SteadyTime default_deadline() {
     return deadline_after_ms(kMaxWaitMs);
 }
 
+// 停机时统一收口：即使请求从未进入 I/O 状态也必须回调一次，
+// 否则 submit_and_wait 的 Pending::take() 会永久阻塞。
+void complete_stopped(const std::shared_ptr<ClientRequest>& req) {
+    if (!req || req->done.exchange(true)) return;
+    if (req->on_complete) {
+        req->on_complete(make_error(ErrorCode::NetworkError, "客户端 reactor 已停止"));
+    }
+    // reactor_keepalive 由 Impl 释放请求后在 stop() 的调用线程自然解除，
+    // 不能在 reactor 线程清空——那会让 ClientReactor 析构并 join 当前线程。
+}
+
+// 取消/超时在请求进入 I/O 前必须生效：之前 tick() 已完成请求，
+// drain 线程不能再把同一请求真正发出去（服务端会执行已取消的操作）。
+bool rejected_before_io(const std::shared_ptr<ClientRequest>& req) {
+    const bool cancelled = req->cancel && req->cancel->is_cancelled() &&
+                           !req->delivered.load(std::memory_order_acquire);
+    return req->done.load(std::memory_order_acquire) || cancelled ||
+           detail::expired(req->deadline);
+}
+
 } // namespace
 
 #ifdef _WIN32
@@ -116,6 +136,27 @@ struct ClientReactor::Impl {
             if (worker.joinable()) worker.join();
         }
         workers.clear();
+        // join 之后不再有线程改动这两个容器：统一失败所有在途/排队请求。
+        std::vector<std::shared_ptr<ClientRequest>> outstanding;
+        {
+            std::lock_guard<fw::SpinLock> lock(requests_lock);
+            for (auto& [id, req] : requests) {
+                (void)id;
+                outstanding.push_back(req);
+            }
+            requests.clear();
+        }
+        {
+            std::lock_guard<fw::SpinLock> lock(queue_lock);
+            for (auto& req : submissions) outstanding.push_back(req);
+            submissions.clear();
+        }
+        for (auto& req : outstanding) {
+            HANDLE handle = req->handle.exchange(INVALID_HANDLE_VALUE,
+                                                 std::memory_order_acq_rel);
+            if (handle != INVALID_HANDLE_VALUE) close_handle(handle);
+            complete_stopped(req);
+        }
         if (iocp != nullptr) {
             CloseHandle(iocp);
             iocp = nullptr;
@@ -132,9 +173,15 @@ struct ClientReactor::Impl {
     }
 
     void submit(const std::shared_ptr<ClientRequest>& req) {
+        bool rejected = false;
         {
             std::lock_guard<fw::SpinLock> lock(queue_lock);
-            submissions.push_back(req);
+            rejected = !running.load(std::memory_order_acquire);
+            if (!rejected) submissions.push_back(req);
+        }
+        if (rejected) {
+            complete_stopped(req);
+            return;
         }
         PostQueuedCompletionStatus(iocp, 0, kWakeKey, nullptr);
     }
@@ -147,6 +194,13 @@ struct ClientReactor::Impl {
                 if (submissions.empty()) return;
                 req = std::move(submissions.back());
                 submissions.pop_back();
+            }
+            if (rejected_before_io(req)) {
+                const bool cancelled = req->cancel && req->cancel->is_cancelled() &&
+                                       !req->delivered.load(std::memory_order_acquire);
+                finish(req, fail_client_result(req,
+                           cancelled ? "调用已取消" : "请求超时"));
+                continue;
             }
             {
                 std::lock_guard<fw::SpinLock> lock(requests_lock);
@@ -316,6 +370,9 @@ struct ClientReactor::Impl {
         if (!was_connected) {
             // ConnectEx 完成
             const SOCKET fd = reinterpret_cast<SOCKET>(req->handle.load(std::memory_order_acquire));
+            // ConnectEx 契约：成功后必须用 SO_UPDATE_CONNECT_CONTEXT 更新
+            // socket 上下文，否则 shutdown/getpeername 等后续操作会失败。
+            setsockopt(fd, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, nullptr, 0);
             int nodelay = 1;
             setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
                        reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
@@ -380,7 +437,7 @@ struct ClientReactor::Impl {
 
     void finish(const std::shared_ptr<ClientRequest>& req, Result<std::string> result) {
         if (!req->done.exchange(true)) {
-            req->on_complete(std::move(result));
+            if (req->on_complete) req->on_complete(std::move(result));
         }
         HANDLE handle = req->handle.load(std::memory_order_acquire);
         if (handle != INVALID_HANDLE_VALUE) {
@@ -474,6 +531,26 @@ struct ClientReactor::Impl {
             (void)ignored;
         }
         if (reactor_thread.joinable()) reactor_thread.join();
+        // join 之后统一收口：排队中未发出的与已建立连接的请求都不能悬空。
+        std::vector<std::shared_ptr<ClientRequest>> outstanding;
+        {
+            std::lock_guard<fw::SpinLock> lock(queue_lock);
+            for (auto& req : submissions) outstanding.push_back(req);
+            submissions.clear();
+        }
+        {
+            std::lock_guard<fw::SpinLock> lock(conns_lock);
+            for (auto& [fd, conn] : conns) {
+                (void)fd;
+                outstanding.push_back(conn->req);
+            }
+            conns.clear();
+        }
+        for (auto& req : outstanding) {
+            const socket_t fd = req->fd.exchange(kInvalidSocket, std::memory_order_acq_rel);
+            if (fd != kInvalidSocket) close_socket(fd);
+            complete_stopped(req);
+        }
         if (epfd >= 0) ::close(epfd);
         for (int fd : wake_fds) {
             if (fd >= 0) ::close(fd);
@@ -487,9 +564,15 @@ struct ClientReactor::Impl {
     }
 
     void submit(const std::shared_ptr<ClientRequest>& request) {
+        bool rejected = false;
         {
             std::lock_guard<fw::SpinLock> lock(queue_lock);
-            submissions.push_back(request);
+            rejected = !running.load(std::memory_order_acquire);
+            if (!rejected) submissions.push_back(request);
+        }
+        if (rejected) {
+            complete_stopped(request);
+            return;
         }
         const char token = 'x';
         if (wake_fds[1] >= 0) {
@@ -500,12 +583,20 @@ struct ClientReactor::Impl {
 
     void drain_submissions() {
         for (;;) {
+            if (!running.load(std::memory_order_acquire)) return;
             std::shared_ptr<ClientRequest> req;
             {
                 std::lock_guard<fw::SpinLock> lock(queue_lock);
                 if (submissions.empty()) return;
                 req = std::move(submissions.back());
                 submissions.pop_back();
+            }
+            if (rejected_before_io(req)) {
+                const bool cancelled = req->cancel && req->cancel->is_cancelled() &&
+                                       !req->delivered.load(std::memory_order_acquire);
+                finish(req, fail_client_result(req,
+                           cancelled ? "调用已取消" : "请求超时"));
+                continue;
             }
             begin_request(req);
         }

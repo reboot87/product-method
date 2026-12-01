@@ -42,6 +42,10 @@ Response serve_tcp_frame(const RequestHandler& handler, const std::string& frame
 TcpClientTransport::TcpClientTransport(std::string host, std::uint16_t port)
     : host_(std::move(host)), port_(port) {}
 
+TcpClientTransport::~TcpClientTransport() {
+    detail::shutdown_client_reactor(reactor_mutex_, reactor_);
+}
+
 std::string TcpClientTransport::endpoint() const {
     return "tcp://" + host_ + ":" + std::to_string(port_);
 }

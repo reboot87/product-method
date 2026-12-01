@@ -13,7 +13,10 @@ Logger& Logger::instance() {
     return logger;
 }
 
-void Logger::set_level(LogLevel level) { level_ = level; }
+void Logger::set_level(LogLevel level) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    level_ = level;
+}
 
 namespace {
 const char* level_name(LogLevel level) {
@@ -45,9 +48,11 @@ std::string timestamp() {
 } // namespace
 
 void Logger::log(LogLevel level, std::string_view scope, std::string_view message) {
-    if (static_cast<int>(level) < static_cast<int>(level_)) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    auto& out = level == LogLevel::Error ? std::cerr : std::cout;
+    if (static_cast<int>(level) < static_cast<int>(level_)) return;
+    // 所有级别统一写 stderr：stdio RPC 子进程的 stdout 是长度前缀帧通道，
+    // 任何日志写进 stdout 都会插入帧流，导致父端解析错位。
+    auto& out = std::cerr;
     out << '[' << timestamp() << "] [" << level_name(level) << "] ["
         << scope << "] " << message << '\n';
 }

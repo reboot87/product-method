@@ -172,7 +172,10 @@ bool poll_fd(int fd, short events, detail::SteadyTime deadline,
         pollfd pfd{fd, events, 0};
         const long slice = std::min<long>(200, detail::remaining_ms(deadline));
         const int ready = ::poll(&pfd, 1, static_cast<int>(slice));
-        if (ready < 0) return errno == EINTR;
+        if (ready < 0) {
+            if (errno == EINTR) continue;  // 信号中断不是就绪：继续等待
+            return false;
+        }
         if (ready > 0) return true;
         // 到点继续，直到 deadline
     }

@@ -4,6 +4,7 @@
 #include <string>
 #include <thread>
 
+#include "framework/core/log.hpp"
 #include "framework/net/envelope.hpp"
 #include "framework/net/net_backend.hpp"
 #include "framework/net/transport_stdio.hpp"
@@ -15,6 +16,8 @@
 // 循环服务到父端关闭（EOF）自然退出。
 static void run_stdio_child_server() {
     fw::StdioServerTransport server([](const fw::Request& request) {
+        // 回归：日志走 stderr，不能插入 stdout 的长度前缀帧流。
+        fw::log_info("stdio-child", "handling stdio request");
         if (request.path == "/api/slow") {
             std::this_thread::sleep_for(std::chrono::milliseconds(800));
         }

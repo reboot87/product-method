@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -156,6 +157,7 @@ struct Conn {
     std::mutex tx_mutex;
     std::string tx_pending;
     bool tx_active = false;
+    std::size_t in_flight = 0;  // 已派发未回写的帧数；tx_mutex 保护
     std::atomic<bool> closed{false};
     SteadyTime last_activity;
 };
@@ -210,7 +212,7 @@ struct ServerReactor::Impl {
 
     // ---------- I/O 投递 ----------
     void post_rx(const std::shared_ptr<Conn>& conn) {
-        if (conn->closed.load()) return;
+        if (conn->closed.load(std::memory_order_acquire)) return;
         auto ctx = std::make_unique<OvCtx>();
         ctx->conn = conn;
         ctx->is_rx = true;
@@ -219,16 +221,24 @@ struct ServerReactor::Impl {
 
         BOOL ok = TRUE;
         DWORD err = 0;
-        if (conn->is_pipe) {
-            ok = ReadFile(conn->handle, ctx->buffer.get(), ctx->length,
-                          nullptr, ctx.get());
-            if (!ok) err = GetLastError();
-        } else {
-            WSABUF wsa{ctx->length, ctx->buffer.get()};
-            DWORD flags = 0;
-            ok = WSARecv(reinterpret_cast<socket_t>(conn->handle), &wsa, 1,
-                         nullptr, &flags, ctx.get(), nullptr) == 0;
-            if (!ok) err = static_cast<DWORD>(WSAGetLastError());
+        // 与 close_conn 共用 tx_mutex：提交 I/O 的整个窗口内句柄不会被关闭。
+        {
+            std::lock_guard<std::mutex> lock(conn->tx_mutex);
+            if (conn->closed.load(std::memory_order_acquire) ||
+                conn->handle == INVALID_HANDLE_VALUE) {
+                return;
+            }
+            if (conn->is_pipe) {
+                ok = ReadFile(conn->handle, ctx->buffer.get(), ctx->length,
+                              nullptr, ctx.get());
+                if (!ok) err = GetLastError();
+            } else {
+                WSABUF wsa{ctx->length, ctx->buffer.get()};
+                DWORD flags = 0;
+                ok = WSARecv(reinterpret_cast<socket_t>(conn->handle), &wsa, 1,
+                             nullptr, &flags, ctx.get(), nullptr) == 0;
+                if (!ok) err = static_cast<DWORD>(WSAGetLastError());
+            }
         }
         if (!ok && err != ERROR_IO_PENDING && err != WSA_IO_PENDING) {
             return;  // ctx 析构 → 连接引用释放；完成线程稍后收敛
@@ -238,9 +248,13 @@ struct ServerReactor::Impl {
 
     void post_tx(const std::shared_ptr<Conn>& conn) {
         std::unique_ptr<OvCtx> ctx;
+        BOOL ok = TRUE;
+        DWORD err = 0;
+        bool failed = false;
         {
             std::lock_guard<std::mutex> lock(conn->tx_mutex);
-            if (conn->tx_active || conn->closed.load() || conn->tx_pending.empty()) {
+            if (conn->tx_active || conn->closed.load(std::memory_order_acquire) ||
+                conn->tx_pending.empty()) {
                 return;
             }
             conn->tx_active = true;
@@ -253,26 +267,29 @@ struct ServerReactor::Impl {
             ctx->buffer.reset(new char[chunk]);
             std::memcpy(ctx->buffer.get(), conn->tx_pending.data(), chunk);
             conn->tx_pending.erase(0, chunk);
+            if (conn->handle == INVALID_HANDLE_VALUE) {
+                conn->tx_active = false;
+                return;
+            }
+            // 提交窗口与 close_conn 互斥，避免句柄被关闭/复用后仍被写入。
+            if (conn->is_pipe) {
+                ok = WriteFile(conn->handle, ctx->buffer.get(), ctx->length,
+                               nullptr, ctx.get());
+                if (!ok) err = GetLastError();
+            } else {
+                WSABUF wsa{ctx->length, ctx->buffer.get()};
+                ok = WSASend(reinterpret_cast<socket_t>(conn->handle), &wsa, 1,
+                             nullptr, 0, ctx.get(), nullptr) == 0;
+                if (!ok) err = static_cast<DWORD>(WSAGetLastError());
+            }
+            if (!ok && err != ERROR_IO_PENDING && err != WSA_IO_PENDING) {
+                conn->tx_active = false;
+                failed = true;
+            } else {
+                static_cast<OvCtx*>(ctx.release());
+            }
         }
-
-        BOOL ok = TRUE;
-        DWORD err = 0;
-        if (conn->is_pipe) {
-            ok = WriteFile(conn->handle, ctx->buffer.get(), ctx->length,
-                           nullptr, ctx.get());
-            if (!ok) err = GetLastError();
-        } else {
-            WSABUF wsa{ctx->length, ctx->buffer.get()};
-            ok = WSASend(reinterpret_cast<socket_t>(conn->handle), &wsa, 1,
-                         nullptr, 0, ctx.get(), nullptr) == 0;
-            if (!ok) err = static_cast<DWORD>(WSAGetLastError());
-        }
-        if (!ok && err != ERROR_IO_PENDING && err != WSA_IO_PENDING) {
-            conn->tx_active = false;
-            close_conn(conn);
-            return;
-        }
-        static_cast<OvCtx*>(ctx.release());
+        if (failed) close_conn(conn);
     }
 
     void queue_response(const std::shared_ptr<Conn>& conn, std::string response) {
@@ -280,6 +297,7 @@ struct ServerReactor::Impl {
             std::lock_guard<std::mutex> lock(conn->tx_mutex);
             if (conn->closed.load()) return;
             conn->tx_pending += std::move(response);
+            if (conn->in_flight > 0) --conn->in_flight;
         }
         post_tx(conn);
     }
@@ -316,11 +334,12 @@ struct ServerReactor::Impl {
                     std::lock_guard<std::mutex> lock(conn->tx_mutex);
                     conn->tx_active = false;
                     more = !conn->tx_pending.empty() && !conn->closed.load();
+                    if (conn->in_flight > 0) more = true;
                 }
                 if (more) {
-                    post_tx(conn);
+                    if (!conn->tx_pending.empty()) post_tx(conn);
                 } else {
-                    // 一请求一响应：响应写完即关闭（与现有线路语义一致）
+                    // 所有已派发帧写完才关闭，避免流水线响应丢失。
                     close_conn(conn);
                 }
             }
@@ -337,17 +356,29 @@ struct ServerReactor::Impl {
         bool fatal = false;
         while (!fatal && !conn->closed.load()) {
             if (!extractor->extract(conn->rx_buf, frame, fatal)) break;
-            auto task = [conn, closed_flag, queue_fn, &on_frame = this->on_frame,
+            auto task = [this, conn, closed_flag, queue_fn,
+                         &on_frame = this->on_frame,
                          payload = std::move(frame)]() mutable {
                 if (closed_flag()) return;
                 std::string response;
                 try {
                     response = on_frame(payload);
+                } catch (const std::exception& e) {
+                    fw::log_error("server-reactor",
+                                  std::string("frame handler 抛出异常: ") + e.what());
+                    close_conn(conn);
+                    return;
                 } catch (...) {
-                    response = payload;
+                    fw::log_error("server-reactor", "frame handler 抛出未知异常");
+                    close_conn(conn);
+                    return;
                 }
                 if (!closed_flag()) queue_fn(std::move(response));
             };
+            {
+                std::lock_guard<std::mutex> lock(conn->tx_mutex);
+                ++conn->in_flight;
+            }
             pool->submit(std::move(task));
             frame.clear();
         }
@@ -590,13 +621,14 @@ void ServerReactor::stop() {
 namespace {
 
 struct Conn {
-    int fd = -1;
-    std::string rx_buf;
-    std::mutex tx_mutex;
+    std::atomic<int> fd{-1};
+    std::string rx_buf;              // 仅 reactor 线程读写
+    std::mutex tx_mutex;             // 同时保护 fd 的 I/O 提交窗口
     std::string tx_pending;
-    bool want_write = false;
-    bool closed = false;
-    SteadyTime last_activity;
+    std::size_t in_flight = 0;       // 已派发未回写的帧数；tx_mutex 保护
+    bool want_write = false;         // 仅 reactor 线程在 tx_mutex 内改写
+    std::atomic<bool> closed{false};
+    SteadyTime last_activity;        // 仅 reactor 线程读写
 };
 
 void set_nonblock(int fd) {
@@ -623,10 +655,16 @@ struct ServerReactor::Impl {
 
     // ---------- 连接生命周期 ----------
     void close_conn(const std::shared_ptr<Conn>& conn) {
-        if (conn->closed) return;
-        conn->closed = true;
-        const int fd = conn->fd;
-        conn->fd = -1;
+        int fd = -1;
+        {
+            std::lock_guard<std::mutex> lock(conn->tx_mutex);
+            bool expected = false;
+            if (!conn->closed.compare_exchange_strong(expected, true,
+                                                      std::memory_order_acq_rel)) {
+                return;
+            }
+            fd = conn->fd.exchange(-1, std::memory_order_acq_rel);
+        }
         if (fd >= 0) {
             epoll_ctl(epfd, EPOLL_CTL_DEL, fd, nullptr);
             ::close(fd);
@@ -639,25 +677,34 @@ struct ServerReactor::Impl {
     // 尝试把 tx_pending 全部写出；写不完时挂 EPOLLOUT 交给反应器接管。
     // 全部写完即关闭（一请求一响应线路语义）。
     void try_flush(const std::shared_ptr<Conn>& conn) {
-        std::lock_guard<std::mutex> lock(conn->tx_mutex);
-        if (conn->closed) return;
-        while (!conn->tx_pending.empty()) {
-            const auto n = ::write(conn->fd, conn->tx_pending.data(),
-                                   conn->tx_pending.size());
-            if (n > 0) {
-                conn->tx_pending.erase(0, static_cast<std::size_t>(n));
-                continue;
+        bool failed = false;
+        bool finished = false;
+        {
+            std::lock_guard<std::mutex> lock(conn->tx_mutex);
+            if (conn->closed.load(std::memory_order_acquire)) return;
+            const int fd = conn->fd.load(std::memory_order_acquire);
+            if (fd < 0) return;
+            while (!conn->tx_pending.empty()) {
+                const auto n = ::write(fd, conn->tx_pending.data(),
+                                       conn->tx_pending.size());
+                if (n > 0) {
+                    conn->tx_pending.erase(0, static_cast<std::size_t>(n));
+                    continue;
+                }
+                if (n < 0 && errno == EINTR) continue;
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                    arm_write(conn, true);
+                    return;
+                }
+                failed = true;
+                break;
             }
-            if (n < 0 && errno == EINTR) continue;
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                arm_write(conn, true);
-                return;
+            if (!failed) {
+                arm_write(conn, false);
+                finished = conn->tx_pending.empty() && conn->in_flight == 0;
             }
-            close_conn(conn);
-            return;
         }
-        arm_write(conn, false);
-        close_conn(conn);  // 响应写完：关闭
+        if (failed || finished) close_conn(conn);
     }
 
     void arm_write(const std::shared_ptr<Conn>& conn, bool enable) {
@@ -673,8 +720,9 @@ struct ServerReactor::Impl {
     void queue_response(const std::shared_ptr<Conn>& conn, std::string response) {
         {
             std::lock_guard<std::mutex> lock(conn->tx_mutex);
-            if (conn->closed) return;
+            if (conn->closed.load(std::memory_order_acquire)) return;
             conn->tx_pending += std::move(response);
+            if (conn->in_flight > 0) --conn->in_flight;
         }
         try_flush(conn);  // 立即尝试；阻塞则由反应器 EPOLLOUT 接管
     }
@@ -682,8 +730,16 @@ struct ServerReactor::Impl {
     // ---------- 读入与派发 ----------
     void handle_readable(const std::shared_ptr<Conn>& conn) {
         char buffer[kReadChunk];
-        while (!conn->closed) {
-            const auto n = ::read(conn->fd, buffer, sizeof(buffer));
+        while (!conn->closed.load(std::memory_order_acquire)) {
+            ssize_t n;
+            {
+                // 与 close_conn 互斥：read 调用期间 fd 不会被关闭或复用。
+                std::lock_guard<std::mutex> lock(conn->tx_mutex);
+                if (conn->closed.load(std::memory_order_acquire)) return;
+                const int fd = conn->fd.load(std::memory_order_acquire);
+                if (fd < 0) return;
+                n = ::read(fd, buffer, sizeof(buffer));
+            }
             if (n > 0) {
                 conn->rx_buf.append(buffer, static_cast<std::size_t>(n));
                 continue;
@@ -697,7 +753,7 @@ struct ServerReactor::Impl {
             close_conn(conn);
             return;
         }
-        if (conn->closed) return;
+        if (conn->closed.load(std::memory_order_acquire)) return;
         conn->last_activity = now();
 
         std::string frame;
@@ -709,11 +765,24 @@ struct ServerReactor::Impl {
                 std::string response;
                 try {
                     response = on_frame(payload);
+                } catch (const std::exception& e) {
+                    fw::log_error("server-reactor",
+                                  std::string("frame handler 抛出异常: ") + e.what());
+                    close_conn(conn);
+                    return;
                 } catch (...) {
-                    response = payload;
+                    fw::log_error("server-reactor", "frame handler 抛出未知异常");
+                    close_conn(conn);
+                    return;
                 }
-                if (!conn->closed) queue_response(conn, std::move(response));
+                if (!conn->closed.load(std::memory_order_acquire)) {
+                    queue_response(conn, std::move(response));
+                }
             };
+            {
+                std::lock_guard<std::mutex> lock(conn->tx_mutex);
+                ++conn->in_flight;
+            }
             pool->submit(std::move(task));
             frame.clear();
         }
@@ -863,16 +932,17 @@ void ServerReactor::stop() {
     }
     if (impl.reactor_thread.joinable()) impl.reactor_thread.join();
 
-    // 关闭全部连接与监听
+    // 关闭全部连接与监听：经 close_conn 统一走 tx_mutex，避免与仍在
+    // 收尾的 handler 写操作竞态。
+    std::vector<std::shared_ptr<Conn>> remaining;
     {
         std::lock_guard<std::mutex> lock(impl.conns_mutex);
         for (auto& [fd, conn] : impl.conns) {
-            conn->closed = true;
-            if (conn->fd >= 0) ::close(conn->fd);
-            conn->fd = -1;
+            (void)fd;
+            remaining.push_back(conn);
         }
-        impl.conns.clear();
     }
+    for (auto& conn : remaining) impl.close_conn(conn);
     if (impl.listen_fd >= 0) {
         ::close(impl.listen_fd);
         impl.listen_fd = -1;

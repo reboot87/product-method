@@ -55,7 +55,10 @@ int Config::get_int(std::string_view key, int fallback) const {
     const auto it = values_.find(std::string(key));
     if (it == values_.end()) return fallback;
     try {
-        return std::stoi(it->second);
+        std::size_t consumed = 0;
+        const int value = std::stoi(it->second, &consumed);
+        if (consumed != it->second.size()) return fallback;
+        return value;
     } catch (...) {
         return fallback;
     }
@@ -64,8 +67,13 @@ int Config::get_int(std::string_view key, int fallback) const {
 bool Config::get_bool(std::string_view key, bool fallback) const {
     const auto it = values_.find(std::string(key));
     if (it == values_.end()) return fallback;
-    const auto& v = it->second;
-    return v == "1" || v == "true" || v == "TRUE" || v == "on";
+    std::string v = it->second;
+    std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    if (v == "1" || v == "true" || v == "yes" || v == "on") return true;
+    if (v == "0" || v == "false" || v == "no" || v == "off") return false;
+    return fallback;
 }
 
 } // namespace fw

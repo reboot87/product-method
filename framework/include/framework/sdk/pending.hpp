@@ -15,6 +15,7 @@
 //     shared_ptr 承载，与 std::future 相同的生命周期规则）。
 
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
 #include <utility>
 
@@ -49,16 +50,24 @@ public:
         state_->ready.store(true, std::memory_order_release);
     }
 
-    // 消费端：阻塞直至结果就绪（确定性轮询）。单次消费语义由调用方保证。
+    // 消费端：阻塞直至结果就绪（确定性轮询）。重复 take 抛异常，
+    // 不再解引用已被消费的 value（fork 出的第二个句柄同样受保护）。
     T take() const {
         for (;;) {
-            if (state_->ready.load(std::memory_order_acquire)) break;
+            {
+                std::lock_guard<SpinLock> lock(state_->lock);
+                if (state_->consumed) {
+                    throw std::logic_error("Pending::take() called more than once");
+                }
+                if (state_->ready.load(std::memory_order_acquire)) {
+                    state_->consumed = true;
+                    T out = std::move(*state_->value);
+                    state_->value.reset();
+                    return out;
+                }
+            }
             fw::detail::sleep_ms(2);
         }
-        std::lock_guard<SpinLock> lock(state_->lock);
-        T out = std::move(*state_->value);
-        state_->value.reset();
-        return out;
     }
 
     bool ready() const noexcept { return state_->ready.load(std::memory_order_acquire); }
@@ -67,6 +76,7 @@ private:
     struct State {
         mutable SpinLock lock;
         std::atomic<bool> ready{false};
+        bool consumed{false};      // 由 lock 保护，fork 句柄共享
         std::unique_ptr<T> value;  // 就绪时才构造（T 未必可默认构造）
     };
     std::shared_ptr<State> state_;

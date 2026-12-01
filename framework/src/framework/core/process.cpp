@@ -1,5 +1,6 @@
 #include "framework/core/process.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cctype>
@@ -13,6 +14,7 @@
 #else
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <cstdlib>
@@ -130,6 +132,7 @@ Result<ProcessIpc> spawn_stdio_process(const std::string& command_line) {
     PROCESS_INFORMATION pi{};
     const BOOL ok = CreateProcessW(nullptr, cmdline.data(), nullptr, nullptr, TRUE,
                                    0, nullptr, nullptr, &si, &pi);
+    const DWORD create_error = ok ? ERROR_SUCCESS : GetLastError();
     // 子进程句柄已复制（继承），父端副本立即关闭
     CloseHandle(in_client);
     CloseHandle(out_client);
@@ -138,7 +141,7 @@ Result<ProcessIpc> spawn_stdio_process(const std::string& command_line) {
         CloseHandle(out_server);
         return make_error(ErrorCode::Internal,
                           "拉起子进程失败 (GetLastError=" +
-                          std::to_string(GetLastError()) + "): " + command_line);
+                          std::to_string(create_error) + "): " + command_line);
     }
     CloseHandle(pi.hThread);
 
@@ -162,24 +165,29 @@ ChildProcess::~ChildProcess() {
 
 bool ChildProcess::running() const {
     if (pid_ <= 0) return false;
-    return ::waitpid(pid_, nullptr, WNOHANG) == 0;
+    // kill(pid, 0) 只查询进程是否存在，不会像 waitpid(WNOHANG) 那样回收
+    // 子进程；否则后续 wait_for(-1)/terminate() 会因 ECHILD 永久等待。
+    return ::kill(pid_, 0) == 0 || errno == EPERM;
 }
 
 bool ChildProcess::wait_for(int ms) {
     if (pid_ <= 0) return true;
-    // poll 切片轮询 waitpid(WNOHANG)，支持带时限等待且不阻塞过久。
-    const int slices = ms < 0 ? -1 : (ms + 99) / 100;
-    for (int i = 0; i < slices || ms < 0; ++i) {
-        if (::waitpid(pid_, nullptr, WNOHANG) == pid_) {
-            // 已回收：必须清空 pid_，否则析构时会二次 wait 失败，
-            // 误入 terminate() → wait_for(-1) 永久等待（进程无法退出）。
+    const pid_t waiting = pid_;
+    // 切片轮询 waitpid(WNOHANG)：ms==0 也至少检查一次，且不超过指定时限。
+    int waited = 0;
+    while (true) {
+        errno = 0;  // waitpid 返回 0 时不写 errno，不能沿用上次的 ECHILD
+        const pid_t result = ::waitpid(waiting, nullptr, WNOHANG);
+        if (result == waiting || (result < 0 && errno == ECHILD)) {
+            // 已回收（或已被其他路径回收）：清空 pid_ 避免二次 wait。
             pid_ = -1;
-            return true;
+            return result == waiting;
         }
-        if (ms >= 0 && i == slices - 1) return false;
-        ::usleep(100 * 1000);
+        if (ms >= 0 && waited >= ms) return false;
+        const int slice = ms < 0 ? 100 : std::min(100, ms - waited);
+        ::usleep(static_cast<useconds_t>(slice) * 1000);
+        waited += slice;
     }
-    return false;
 }
 
 void ChildProcess::terminate() {
@@ -217,25 +225,107 @@ std::vector<std::string> split_command_line(const std::string& line) {
     return args;
 }
 
+// 在 fork 之前把可执行文件解析为绝对路径并构造 argv：
+// fork 之后只允许调用 async-signal-safe 的操作，不能再做 PATH 搜索/分配。
+std::string resolve_executable(const std::string& name) {
+    if (name.empty()) return {};
+    if (name.find('/') != std::string::npos) {
+        struct stat info {};
+        return ::access(name.c_str(), X_OK) == 0 &&
+                       ::stat(name.c_str(), &info) == 0 && !S_ISDIR(info.st_mode)
+                   ? name
+                   : std::string{};
+    }
+    const char* env = std::getenv("PATH");
+    if (env == nullptr) return {};
+    const std::string path(env);
+    std::size_t begin = 0;
+    while (begin <= path.size()) {
+        const std::size_t end = path.find(':', begin);
+        std::string dir = path.substr(begin, end == std::string::npos
+                                                  ? std::string::npos
+                                                  : end - begin);
+        if (dir.empty()) dir = ".";
+        const std::string candidate = dir + "/" + name;
+        struct stat info {};
+        if (::access(candidate.c_str(), X_OK) == 0 &&
+            ::stat(candidate.c_str(), &info) == 0 && !S_ISDIR(info.st_mode)) {
+            return candidate;
+        }
+        if (end == std::string::npos) break;
+        begin = end + 1;
+    }
+    return {};
+}
+
+void set_cloexec(int fd) {
+    const int flags = ::fcntl(fd, F_GETFD, 0);
+    if (flags >= 0) ::fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+}
+
+void close_pipe(int (&fds)[2]) {
+    for (int& fd : fds) {
+        if (fd >= 0) {
+            ::close(fd);
+            fd = -1;
+        }
+    }
+}
+
 } // namespace
 
 Result<ProcessIpc> spawn_stdio_process(const std::string& command_line) {
     ignore_sigpipe_once();
 
-    int in_pipe[2];   // 父写 → 子读（stdin）
-    int out_pipe[2];  // 子写 → 父读（stdout）
-    int err_pipe[2];  // exec 状态：子进程 exec 失败时写 errno，成功时 CLOEXEC 关闭
-    if (::pipe(in_pipe) != 0 || ::pipe(out_pipe) != 0 || ::pipe(err_pipe) != 0) {
-        return make_error(ErrorCode::Internal, "创建子进程通道失败 (errno=" +
-                          std::to_string(errno) + ")");
+    int in_pipe[2] = {-1, -1};   // 父写 → 子读（stdin）
+    int out_pipe[2] = {-1, -1};  // 子写 → 父读（stdout）
+    int err_pipe[2] = {-1, -1};  // exec 状态：失败写 errno，成功时 CLOEXEC 关闭
+    if (::pipe(in_pipe) != 0) {
+        const int e = errno;
+        return make_error(ErrorCode::Internal,
+                          "创建子进程通道失败 (errno=" + std::to_string(e) + ")");
+    }
+    if (::pipe(out_pipe) != 0) {
+        const int e = errno;
+        close_pipe(in_pipe);
+        return make_error(ErrorCode::Internal,
+                          "创建子进程通道失败 (errno=" + std::to_string(e) + ")");
+    }
+    if (::pipe(err_pipe) != 0) {
+        const int e = errno;
+        close_pipe(out_pipe);
+        close_pipe(in_pipe);
+        return make_error(ErrorCode::Internal,
+                          "创建子进程通道失败 (errno=" + std::to_string(e) + ")");
     }
 
-    const int stdin_fd = in_pipe[0];
-    const int stdout_fd = out_pipe[1];
-    ::fcntl(stdin_fd, F_SETFD, 0);  // 跨 exec 保留
-    ::fcntl(stdout_fd, F_SETFD, 0);
-    // exec 成功时自动关闭写端 → 父进程读到 EOF；失败时子进程主动写 errno。
-    ::fcntl(err_pipe[1], F_SETFD, FD_CLOEXEC);
+    // 父端通道设 CLOEXEC，避免被后续启动的其他子进程继承，导致 EOF 永不到达。
+    set_cloexec(in_pipe[1]);
+    set_cloexec(out_pipe[0]);
+    set_cloexec(err_pipe[0]);
+    set_cloexec(err_pipe[1]);
+    ::fcntl(in_pipe[0], F_SETFD, 0);  // 子端跨 exec 保留
+    ::fcntl(out_pipe[1], F_SETFD, 0);
+
+    auto args = split_command_line(command_line);
+    if (args.empty()) {
+        close_pipe(err_pipe);
+        close_pipe(out_pipe);
+        close_pipe(in_pipe);
+        return make_error(ErrorCode::InvalidArgument, "命令行不能为空");
+    }
+    args[0] = resolve_executable(args[0]);
+    if (args[0].empty()) {
+        close_pipe(err_pipe);
+        close_pipe(out_pipe);
+        close_pipe(in_pipe);
+        return make_error(ErrorCode::InvalidArgument,
+                          "可执行文件不存在或不可执行: " + command_line);
+    }
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 1);
+    for (auto& arg : args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
 
     const pid_t pid = ::fork();
     if (pid < 0) {
@@ -253,18 +343,8 @@ Result<ProcessIpc> spawn_stdio_process(const std::string& command_line) {
         ::close(out_pipe[0]); ::close(out_pipe[1]);
         ::close(err_pipe[0]);
 
-        auto args = split_command_line(command_line);  // execvp 要 char*，不能 const
-        if (args.empty()) {
-            const int e = ENOENT;
-            const ssize_t ignored = ::write(err_pipe[1], &e, sizeof(e));
-            (void)ignored;
-            ::_exit(127);
-        }
-        std::vector<char*> argv;
-        argv.reserve(args.size() + 1);
-        for (auto& a : args) argv.push_back(a.data());
-        argv.push_back(nullptr);
-        ::execvp(argv[0], argv.data());
+        // argv / 路径已在 fork 前构造完毕，这里只调用 async-signal-safe 操作。
+        ::execv(argv[0], argv.data());
         const int e = errno;  // exec 失败：把 errno 回传父进程
         const ssize_t ignored = ::write(err_pipe[1], &e, sizeof(e));
         (void)ignored;

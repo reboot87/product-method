@@ -18,3 +18,4 @@ apply_sanitizers(unit_tests)
 add_test(NAME unit_tests COMMAND unit_tests)
 # 同一套验收在两种网络后端下各跑一遍，保证可插拔不是纸面抽象。
 add_test(NAME unit_tests_asio COMMAND unit_tests --net-backend=asio)
+set_tests_properties(unit_tests unit_tests_asio PROPERTIES TIMEOUT 300)

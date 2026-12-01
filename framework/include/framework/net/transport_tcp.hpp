@@ -13,7 +13,7 @@ namespace detail { class IClientReactor; }
 class TcpClientTransport final : public IClientTransport {
 public:
     TcpClientTransport(std::string host, std::uint16_t port);
-    ~TcpClientTransport() override = default;
+    ~TcpClientTransport() override;
 
     using IClientTransport::send;  // 暴露基类无约束兼容重载
     Result<Response> send(const Request& request, const CallContext& ctx) override;

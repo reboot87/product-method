@@ -45,7 +45,7 @@ private:
 class HttpClient : public IClientTransport {
 public:
     HttpClient(std::string host, std::uint16_t port);
-    ~HttpClient() override = default;
+    ~HttpClient() override;
 
     Result<Response> request(const Request& request) const;
     Result<Response> request(const Request& request, const CallContext& ctx) const;

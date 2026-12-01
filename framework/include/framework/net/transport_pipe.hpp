@@ -16,7 +16,7 @@ namespace detail { class IClientReactor; }
 class PipeClientTransport final : public IClientTransport {
 public:
     explicit PipeClientTransport(std::string name);
-    ~PipeClientTransport() override = default;
+    ~PipeClientTransport() override;
 
     using IClientTransport::send;  // 暴露基类无约束兼容重载
     Result<Response> send(const Request& request, const CallContext& ctx) override;

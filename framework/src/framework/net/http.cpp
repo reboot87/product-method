@@ -344,6 +344,10 @@ std::string HttpServer::endpoint() const {
 HttpClient::HttpClient(std::string host, std::uint16_t port)
     : host_(std::move(host)), port_(port) {}
 
+HttpClient::~HttpClient() {
+    detail::shutdown_client_reactor(reactor_mutex_, reactor_);
+}
+
 std::string HttpClient::endpoint() const {
     return "http://" + host_ + ":" + std::to_string(port_);
 }

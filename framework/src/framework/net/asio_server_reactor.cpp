@@ -14,6 +14,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <exception>
 #include <functional>
 #include <map>
 #include <memory>
@@ -23,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "framework/core/log.hpp"
 #include "framework/core/native_thread.hpp"
 #include "framework/core/worker_pool.hpp"
 
@@ -57,6 +59,7 @@ struct IStream {
     virtual ~IStream() = default;
     virtual void async_read_some(asio::mutable_buffer buffer, ReadHandler handler) = 0;
     virtual void async_write_some(asio::const_buffer buffer, WriteHandler handler) = 0;
+    virtual void shutdown_write() = 0;
     virtual void close() = 0;
 };
 
@@ -68,6 +71,10 @@ struct TcpStream final : IStream {
     }
     void async_write_some(asio::const_buffer buffer, WriteHandler handler) override {
         socket.async_write_some(buffer, std::move(handler));
+    }
+    void shutdown_write() override {
+        asio::error_code ignored;
+        socket.shutdown(asio::ip::tcp::socket::shutdown_send, ignored);
     }
     void close() override {
         asio::error_code ignored;
@@ -86,6 +93,10 @@ struct LocalStream final : IStream {
     }
     void async_write_some(asio::const_buffer buffer, WriteHandler handler) override {
         socket.async_write_some(buffer, std::move(handler));
+    }
+    void shutdown_write() override {
+        asio::error_code ignored;
+        socket.shutdown(asio::local::stream_protocol::socket::shutdown_send, ignored);
     }
     void close() override {
         asio::error_code ignored;
@@ -106,6 +117,9 @@ struct PipeStream final : IStream {
     void async_write_some(asio::const_buffer buffer, WriteHandler handler) override {
         stream.async_write_some(buffer, std::move(handler));
     }
+    void shutdown_write() override {
+        // 命名管道无 TCP 半关闭语义；保持连接，等对端关闭。
+    }
     void close() override {
         asio::error_code ignored;
         stream.close(ignored);
@@ -125,6 +139,7 @@ struct Conn {
     std::string rx_buf;
     std::string tx_pending;
     bool writing{false};
+    std::size_t in_flight{0};  // 已派发但未回写的帧数；仅 strand 内访问
     std::atomic<bool> closed{false};
     SteadyTime last_activity{now()};
 
@@ -224,11 +239,22 @@ struct AsioServerReactor::Impl : public std::enable_shared_from_this<Impl> {
                 std::string response;
                 try {
                     response = self->on_frame_(payload);
+                } catch (const std::exception& e) {
+                    log_error("asio-server", std::string("frame handler 抛出异常: ") + e.what());
+                    asio::post(conn->strand, [weak, conn] {
+                        if (auto owner = weak.lock()) owner->close_conn(conn);
+                    });
+                    return;
                 } catch (...) {
-                    response = payload;
+                    log_error("asio-server", "frame handler 抛出未知异常");
+                    asio::post(conn->strand, [weak, conn] {
+                        if (auto owner = weak.lock()) owner->close_conn(conn);
+                    });
+                    return;
                 }
-                if (!conn->closed.load()) self->queue_response(conn, std::move(response));
+                self->queue_response(conn, std::move(response));
             };
+            ++conn->in_flight;
             pool_->submit(std::move(task));
             frame.clear();
         }
@@ -246,6 +272,7 @@ struct AsioServerReactor::Impl : public std::enable_shared_from_this<Impl> {
             auto self = weak.lock();
             if (!self || conn->closed.load()) return;
             conn->tx_pending += std::move(response);
+            if (conn->in_flight > 0) --conn->in_flight;
             self->flush(conn);
         });
     }
@@ -264,13 +291,26 @@ struct AsioServerReactor::Impl : public std::enable_shared_from_this<Impl> {
                 auto self = weak.lock();
                 if (!self) return;
                 conn->writing = false;
-                if (ec || bytes == 0 || conn->closed.load()) {
+                if (ec || bytes == 0 || bytes > chunk || conn->closed.load()) {
                     self->close_conn(conn);
                     return;
                 }
-                // 一请求一响应：全部写出后关闭；残余数据继续投递。
-                if (conn->tx_pending.empty()) {
-                    self->close_conn(conn);
+                // async_write_some 允许短写：未写出的字节必须放回队首，
+                // 否则后续字节被永久丢弃，客户端收到截断的响应帧。
+                if (bytes < chunk) {
+                    conn->tx_pending.insert(0, buffer->data() + bytes, chunk - bytes);
+                }
+                // 所有已派发帧都回写完毕才收尾：流水线请求不能让先完成的
+                // 响应关掉连接，导致后完成的响应被丢弃。
+                // 优雅关闭：shutdown(SHUT_WR) 正常发出 FIN，保留读方向等对端
+                // 有序断开。不能直接 close_conn()——在仍有 pending 读的
+                // socket 上 closesocket（Windows）会触发 abortive close，
+                // 对端 read 收到 WSAECONNRESET(10054) 而非正常 EOF，
+                // 这正是"微秒级即时派发"暴露、2ms 轮询掩盖的偶发 RST 根因。
+                // 读方向最终由对端 FIN（start_read 的 bytes==0）或 idle
+                // timer 收敛；stop() 亦强制回收。
+                if (conn->tx_pending.empty() && conn->in_flight == 0) {
+                    conn->stream->shutdown_write();
                 } else {
                     self->flush(conn);
                 }

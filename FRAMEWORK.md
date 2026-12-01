@@ -169,14 +169,16 @@ cmake --preset release -DFW_NET_BACKEND=asio  # 编译期默认改为 Asio，业
 
 | 禁止直接用 | 必须使用 | 位置 |
 |---|---|---|
-| `std::condition_variable` | 自旋锁 + 2ms 轮询（`fw::SpinLock` / `fw::detail::sleep_ms`） | `core/worker_pool.hpp/.cpp`、`net/transport.cpp` 的 `Server::wait()`、`net/http.cpp` 的 `HttpServer::wait()` |
+| `std::condition_variable` | 平台原生阻塞唤醒（`core/native_sync.hpp`：Windows SRWLOCK/CONDITION_VARIABLE、POSIX NPTL pthread_cond），配合 `fw::SpinLock` / `fw::detail::sleep_ms` 用于轮询场景 | `core/worker_pool.hpp/.cpp`（队列/唤醒）、`net/transport.cpp` 的 `Server::wait()`、`net/http.cpp` 的 `HttpServer::wait()`（轮询等待） |
 | `std::promise` / `std::future` | `fw::Pending<T>`（共享状态 + 2ms 轮询 take） | `sdk/pending.hpp`、`sdk/api_client.*` |
 | `std::thread` | `fw::detail::NativeThread`（Windows：`_beginthreadex` + 内核句柄 join；POSIX：std::thread 别名） | `core/native_thread.hpp`，线程池/reactor/stdio 全部线程 |
 | `std::this_thread::sleep_for` / `yield`（Windows 侧） | `fw::detail::sleep_ms` / `yield_thread`（Windows：Sleep / SwitchToThread） | `core/sleep.hpp` |
 
-**关于"阻塞唤醒替代轮询"的实测结论（2026-12-01，勿重试）**：平台原生阻塞唤醒原语（`core/native_sync.hpp`：Windows kernel32 `SRWLOCK`+`CONDITION_VARIABLE`、POSIX NPTL `pthread_cond`，与 winpthread 零关联）已实现并通过单测，但接入 `WorkerPool` 后——任务派发从"最多 2ms 量化"变为"微秒级即时"——触发了 asio 服务端/客户端交互中一个尚未定位的 RST 缺陷：并发连接突发下客户端 `async_read` 收到 `WSAECONNRESET`（请求已完整发出、服务端各异常路径日志无痕迹），A/B 压测同一份其余代码，轮询池 12/12 全过、阻塞池 2/12 通过。在该缺陷根治之前，`WorkerPool` 必须保持轮询收取；`native_sync.hpp` 仅作为基础设施保留。
+**WorkerPool 阻塞唤醒契约（2026-12-01，已启用）**：`core/native_sync.hpp`（Windows kernel32 `SRWLOCK`+`CONDITION_VARIABLE`、POSIX NPTL `pthread_cond`，与 winpthread 零关联）是 `WorkerPool` 的正式队列/唤醒原语，空闲 worker 阻塞等待、任务到达即唤醒。早期曾暂缓接入：阻塞唤醒使派发从"2ms 量化"变为"微秒级即时"后，暴露了 asio 服务端写完响应即在仍有 pending 读的 socket 上 `close_conn()` 的缺陷——Windows `closesocket` 触发 abortive close，客户端 `async_read` 收到 `WSAECONNRESET(10054)`（2ms 轮询相位此前掩盖了它）。根因修复为**优雅关闭**（`asio_server_reactor.cpp` 的 `IStream::shutdown_write()`：先 `shutdown(SHUT_WR)` 发 FIN、保留读方向等客户端有序断开，由对端 FIN / idle timer / stop 收敛物理关闭）。修复后同条件 A/B：轮询池与阻塞池均 3200/3200 零失败；派发延迟轮询 avg≈11ms、阻塞 avg≈5µs（约 2000×）。故启用阻塞唤醒池；`native_sync.hpp` 不再是"仅基础设施"。
 
 **asio 服务端 per-connection strand 契约（2026-12-01 固化）**：`io_context` 运行在多线程上，同一连接的读/写/关闭回调必须经 `Conn::strand`（`asio::make_strand`）串行化，`queue_response` 一律 `asio::post(conn->strand)`，读/写完成回调一律 `asio::bind_executor(conn->strand, …)`。单 io 线程实验（20/20 过）与双线程实验（频繁失败）证实了该竞态真实存在。监听器 accept 单次失败（非停机）必须重启 accept，否则一次突发错误即永久拒绝服务。
+
+**优雅关闭契约（2026-12-01，RST 根治）**：asio 服务端全部响应写完（`tx_pending` 空且 `in_flight==0`）后必须调 `IStream::shutdown_write()` 正常发 FIN（TCP `shutdown(SHUT_WR)` / Unix socket 同理），**不得**直接 `close_conn()`。在仍有 pending 读的 socket 上直接 `closesocket()` 会触发 abortive close，对端收到 `WSAECONNRESET(10054)` 而非正常 EOF；该竞态在微秒级任务派发下高频复现、在 2ms 轮询下被掩盖。物理关闭由对端 FIN（`start_read` 的 `bytes==0`）、idle timer 或 reactor `stop()` 收敛。命名管道无半关闭语义，`shutdown_write()` 为 no-op、保持连接等对端关闭。
 
 **Windows 进程生命周期契约（POSIX fork+exec 对齐 CreateProcess 语义）**：`spawn_stdio_process` 的 POSIX 分支必须带 `FD_CLOEXEC` errno 回传管道（exec 失败同步报错），且 `ChildProcess::wait_for` 在 waitpid 成功后必须清空 `pid_`——否则析构二次回收失败误入 `terminate() → wait_for(-1)` 无限等待，进程不退出（曾致 ctest 永久超时的真凶）。
 

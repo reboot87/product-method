@@ -11,7 +11,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             preset: linux
           - os: macos-latest
             preset: macos
@@ -35,6 +35,10 @@ jobs:
         with:
           args: install ninja -y
 
+      - name: Set up MSVC (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
       - name: Configure
         run: cmake --preset ${{ matrix.preset }}
 
@@ -43,3 +47,32 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure
+
+      - name: Verify Linux dual backend defaults
+        if: runner.os == 'Linux'
+        timeout-minutes: 20
+        run: bash tools/verify_linux.sh
+
+  build-test-mingw:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 toolchain
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
+
+      - name: Configure
+        run: cmake -S . -B build/mingw-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DFW_NET_BACKEND=native
+
+      - name: Build
+        run: cmake --build build/mingw-ci
+
+      - name: Test
+        run: ctest --test-dir build/mingw-ci --output-on-failure

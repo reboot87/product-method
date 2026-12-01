@@ -21,6 +21,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <utility>
 
 #include "framework/core/cancellation.hpp"
 #include "framework/core/result.hpp"
@@ -110,6 +112,18 @@ Result<std::string> submit_and_wait(const std::shared_ptr<IClientReactor>& react
 
 // 每个传输实例持有一个 reactor（懒启动、析构停机），其全部请求共享。
 // 线程数与请求数无关：这与服务端"连接 I/O 归 reactor"的契约一致。
+// 传输析构时调用：先摘除 reactor 引用再停机，保证在途请求在调用线程收口，
+// 同时打破 Reactor→Request→Reactor 的引用环。
+inline void shutdown_client_reactor(std::mutex& mutex,
+                                    std::shared_ptr<IClientReactor>& reactor) {
+    std::shared_ptr<IClientReactor> local;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        local = std::move(reactor);
+    }
+    if (local) local->stop();
+}
+
 class ClientReactor final : public IClientReactor,
                             public std::enable_shared_from_this<ClientReactor> {
 public:

@@ -1,6 +1,6 @@
 {
   "version": 3,
-  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "cmakeMinimumRequired": { "major": 3, "minor": 21, "patch": 0 },
   "configurePresets": [
     {
       "name": "base",
@@ -68,16 +68,15 @@
   ],
   "testPresets": [
     {
-      "name": "dev",
-      "configurePreset": "dev",
+      "name": "test-base",
+      "hidden": true,
       "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error", "stopOnFailure": true }
+      "execution": { "noTestsAction": "error", "stopOnFailure": true, "timeout": 300 }
     },
-    {
-      "name": "release",
-      "configurePreset": "release",
-      "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error", "stopOnFailure": true }
-    }
+    { "name": "dev", "inherits": "test-base", "configurePreset": "dev" },
+    { "name": "release", "inherits": "test-base", "configurePreset": "release" },
+    { "name": "linux", "inherits": "test-base", "configurePreset": "linux" },
+    { "name": "macos", "inherits": "test-base", "configurePreset": "macos" },
+    { "name": "mingw-cross", "inherits": "test-base", "configurePreset": "mingw-cross" }
   ]
 }
