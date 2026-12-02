@@ -281,7 +281,13 @@ bool HttpServer::start(std::string* error) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(impl_->port);
-    inet_pton(AF_INET, impl_->host.c_str(), &addr.sin_addr);
+    // 空 host 表示监听所有地址；非空时必须解析成功，否则会静默退化为 0.0.0.0。
+    if (!impl_->host.empty() &&
+        inet_pton(AF_INET, impl_->host.c_str(), &addr.sin_addr) != 1) {
+        if (error) *error = "HTTP 监听地址非法: " + impl_->host;
+        detail::close_socket(listen_fd);
+        return false;
+    }
 
     if (bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
         if (error) *error = "端口绑定失败: " + std::to_string(impl_->port) +

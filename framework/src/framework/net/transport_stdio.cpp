@@ -463,7 +463,7 @@ bool StdioServerTransport::start(std::string* error) {
             std::string payload(length, '\0');
             {
                 std::size_t received = 0;
-                while (received < length) {
+                while (self->running_.load() && received < length) {
                     pollfd pfd{STDIN_FILENO, POLLIN, 0};
                     const int ready = ::poll(&pfd, 1, 200);
                     if (ready == 0) continue;
@@ -481,6 +481,7 @@ bool StdioServerTransport::start(std::string* error) {
                     received += static_cast<std::size_t>(n);
                 }
             }
+            if (!self->running_.load()) return;  // 停机时丢弃半帧，不继续解析
             std::string raw(header, sizeof(header));
             raw.append(payload);
 

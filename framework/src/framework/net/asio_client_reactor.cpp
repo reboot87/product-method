@@ -129,6 +129,27 @@ bool rejected_before_io(const std::shared_ptr<ClientRequest>& req) {
            detail::expired(req->deadline);
 }
 
+// 与 native 客户端同理：io 线程内完成请求时不能释放最后一个 reactor 强引用，
+// 否则 ~Impl()->stop()->join(当前 io 线程) 会死锁/抛异常。摘除后由 stop() 在
+// 调用线程统一释放。
+struct ReactorRefs {
+    void add(const std::shared_ptr<ClientRequest>& req) {
+        auto keepalive = std::move(req->reactor_keepalive);
+        auto callback = std::make_shared<ClientRequest::Complete>(std::move(req->on_complete));
+        std::lock_guard<fw::SpinLock> lock(mu);
+        if (keepalive) refs.push_back(std::move(keepalive));
+        if (*callback) refs.push_back(std::move(callback));
+    }
+
+    void clear() {
+        std::lock_guard<fw::SpinLock> lock(mu);
+        refs.clear();
+    }
+
+    fw::SpinLock mu;
+    std::vector<std::shared_ptr<void>> refs;
+};
+
 } // namespace
 
 struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
@@ -158,6 +179,7 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
 
     fw::SpinLock states_lock_;
     std::map<std::uint64_t, std::shared_ptr<State>> states_;
+    ReactorRefs deferred;
 
     void start() {
         if (running_.exchange(true)) return;
@@ -196,6 +218,8 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
             submissions_.clear();
         }
         for (auto& req : queued) complete_stopped(req);
+        // 已回到调用线程：此时释放 reactor 自引用不会 self-join
+        deferred.clear();
     }
 
     void submit(const std::shared_ptr<ClientRequest>& request) {
@@ -410,6 +434,8 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
         state->timer.cancel();
         if (state->stream) state->stream->close();
         if (req->on_complete) req->on_complete(std::move(result));
+        // 必须在 states_.erase / handler 析构释放 request 之前摘除 reactor 自引用
+        deferred.add(req);
         std::lock_guard<fw::SpinLock> lock(states_lock_);
         states_.erase(req->id);
     }

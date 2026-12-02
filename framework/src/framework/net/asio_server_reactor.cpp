@@ -141,7 +141,8 @@ struct Conn {
     bool writing{false};
     std::size_t in_flight{0};  // 已派发但未回写的帧数；仅 strand 内访问
     std::atomic<bool> closed{false};
-    SteadyTime last_activity{now()};
+    // 读回调在 strand 内更新，空闲巡检在 io 线程上读取，必须原子化。
+    std::atomic<SteadyTime::rep> last_activity{now().time_since_epoch().count()};
 
     explicit Conn(asio::io_context& io) : strand(asio::make_strand(io)) {}
 };
@@ -220,7 +221,8 @@ struct AsioServerReactor::Impl : public std::enable_shared_from_this<Impl> {
                     self->close_conn(conn);
                     return;
                 }
-                conn->last_activity = now();
+                conn->last_activity.store(now().time_since_epoch().count(),
+                                          std::memory_order_relaxed);
                 conn->rx_buf.append(buffer->data(), bytes);
                 self->dispatch(conn);
             }));
@@ -334,7 +336,9 @@ struct AsioServerReactor::Impl : public std::enable_shared_from_this<Impl> {
                 std::lock_guard<std::mutex> lock(self->conns_mutex_);
                 for (auto& [key, conn] : self->conns_) {
                     (void)key;
-                    if (idle_expired(conn->last_activity)) idle.push_back(conn);
+                    const SteadyTime last{SteadyTime::duration(
+                        conn->last_activity.load(std::memory_order_relaxed))};
+                    if (idle_expired(last)) idle.push_back(conn);
                 }
             }
             for (auto& conn : idle) self->close_conn(conn);

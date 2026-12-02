@@ -16,11 +16,14 @@
 // 回调注册是 RAII 的：send 等实现用 CancelRegistration 在退出作用域时
 // 自动注销，保证栈上对象（如 GuardedSocket）不会被滞留的回调悬空引用。
 
+#include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -32,13 +35,36 @@ public:
 
     CancellationToken() : state_(std::make_shared<State>()) {}
 
-    // 触发取消：幂等。已注册的中断回调会在触发线程上执行（锁外），避免死锁。
+    // 触发取消：幂等。已注册的中断回调在触发线程上执行（锁外），避免死锁。
+    // 回调被搬进 Invocation 后仍可被 remove_callback 等待，确保 RAII 注销
+    // 返回时所有已开始执行的回调都已结束（不会碰已销毁的栈对象）。
     void cancel() {
+        std::vector<Entry> pending;
+        auto invocation = std::make_shared<Invocation>();
         {
             std::lock_guard<std::mutex> lock(state_->mutex);
             if (state_->cancelled.exchange(true, std::memory_order_acq_rel)) return;
+            pending = std::move(state_->callbacks);
+            invocation->invoker = std::this_thread::get_id();
+            state_->invocations.push_back(invocation);
         }
-        for (auto& entry : take_callbacks()) entry.callback();
+        for (auto& entry : pending) {
+            try {
+                entry.callback();
+            } catch (...) {
+                // 单个中断回调失败不能阻断其余回调，也不能让 Invocation
+                // 永远停留在未完成状态（那会让注销方永久等待）。
+            }
+        }
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            invocation->done = true;
+            state_->invocations.erase(
+                std::remove(state_->invocations.begin(), state_->invocations.end(),
+                            invocation),
+                state_->invocations.end());
+        }
+        state_->cv.notify_all();
     }
 
     bool is_cancelled() const noexcept {
@@ -62,14 +88,27 @@ public:
     }
 
     // 注销回调（id 为 0 时无操作）。RAII 包装见 CancelRegistration。
+    // 若 cancel() 已把回调移出并开始执行，则等待该次执行结束再返回——
+    // 否则注销方可能销毁回调捕获的栈对象，而回调还在另一线程上访问它。
     void remove_callback(std::uint64_t id) {
         if (id == 0) return;
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        for (auto it = state_->callbacks.begin(); it != state_->callbacks.end(); ++it) {
-            if (it->id == id) {
+        std::vector<std::shared_ptr<Invocation>> in_progress;
+        {
+            std::lock_guard<std::mutex> lock(state_->mutex);
+            const auto it = std::find_if(
+                state_->callbacks.begin(), state_->callbacks.end(),
+                [id](const Entry& entry) { return entry.id == id; });
+            if (it != state_->callbacks.end()) {
                 state_->callbacks.erase(it);
                 return;
             }
+            in_progress = state_->invocations;
+        }
+        std::unique_lock<std::mutex> lock(state_->mutex);
+        for (const auto& invocation : in_progress) {
+            // 回调内部重入注销时不能等待自己执行结束
+            if (invocation->invoker == std::this_thread::get_id()) continue;
+            state_->cv.wait(lock, [&invocation] { return invocation->done; });
         }
     }
 
@@ -79,17 +118,21 @@ private:
         Callback callback;
     };
 
+    // 一次 cancel() 正在执行的回调集合。remove_callback 必须能等待它结束，
+    // 否则回调一旦被移出原 vector，RAII 注销就再也撤销不了悬空引用。
+    struct Invocation {
+        bool done{false};               // 受 State::mutex 保护
+        std::thread::id invoker{};      // 回调内重入注销时跳过，避免自锁
+    };
+
     struct State {
         std::mutex mutex;
+        std::condition_variable cv;
         std::atomic<bool> cancelled{false};
         std::uint64_t next_id{0};
         std::vector<Entry> callbacks;
+        std::vector<std::shared_ptr<Invocation>> invocations;
     };
-
-    std::vector<Entry> take_callbacks() {
-        std::lock_guard<std::mutex> lock(state_->mutex);
-        return std::move(state_->callbacks);
-    }
 
     std::shared_ptr<State> state_;
 };

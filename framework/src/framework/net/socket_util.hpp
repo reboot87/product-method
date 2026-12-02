@@ -44,6 +44,17 @@ inline void shutdown_socket(socket_t fd) noexcept {
 #endif
 }
 
+// 只关闭写方向：发出有序 FIN，读方向保持开放等对端收尾。
+// Windows 上直接 closesocket 且有 pending 读会触发 abortive close，
+// 对端会收到 WSAECONNRESET 而不是正常 EOF。
+inline void shutdown_write_socket(socket_t fd) noexcept {
+#ifdef _WIN32
+    shutdown(fd, SD_SEND);
+#else
+    shutdown(fd, SHUT_WR);
+#endif
+}
+
 // 最近一次网络系统调用的错误码，用于失败信息定位
 inline int last_net_error() noexcept {
 #ifdef _WIN32

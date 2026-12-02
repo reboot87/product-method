@@ -12,6 +12,8 @@
 // 纪律与 std::thread 一致：可 move、不可拷贝、无 detach；joinable 状态
 // 的线程在析构时视为程序错误（终止），杜绝线程泄漏。
 
+#include <exception>
+#include <memory>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -42,7 +44,8 @@ public:
     template <typename F>
     explicit NativeThread(F&& f) {
         using Fn = std::decay_t<F>;
-        auto* payload = new Trampoline<Fn>(std::forward<F>(f));
+        auto state = std::make_shared<ThreadState>();
+        auto* payload = new Trampoline<Fn>(std::forward<F>(f), state);
         unsigned tid = 0;
         uintptr_t handle =
             _beginthreadex(nullptr, 0, &Trampoline<Fn>::entry, payload, 0, &tid);
@@ -52,6 +55,7 @@ public:
                                     "NativeThread: _beginthreadex failed");
         }
         handle_ = reinterpret_cast<HANDLE>(handle);
+        state_ = std::move(state);
     }
 
     ~NativeThread() {
@@ -62,13 +66,14 @@ public:
     }
 
     NativeThread(NativeThread&& other) noexcept
-        : handle_(other.handle_) {
+        : handle_(other.handle_), state_(std::move(other.state_)) {
         other.handle_ = nullptr;
     }
     NativeThread& operator=(NativeThread&& other) noexcept {
         if (this != &other) {
             if (handle_ != nullptr) std::terminate();
             handle_ = other.handle_;
+            state_ = std::move(other.state_);
             other.handle_ = nullptr;
         }
         return *this;
@@ -79,27 +84,40 @@ public:
 
     bool joinable() const noexcept { return handle_ != nullptr; }
 
+    // 线程函数抛出的异常在 join() 时重新抛出，而不是穿出线程入口触发
+    // std::terminate；线程对象在 join 前仍保持 joinable 语义。
     void join() {
         if (handle_ == nullptr) return;
         ::WaitForSingleObject(handle_, INFINITE);
         ::CloseHandle(handle_);
         handle_ = nullptr;
+        if (state_ && state_->error) std::rethrow_exception(state_->error);
     }
 
 private:
+    struct ThreadState {
+        std::exception_ptr error;
+    };
+
     template <typename F>
     struct Trampoline {
         F fn;
-        explicit Trampoline(F&& f) : fn(std::move(f)) {}
+        std::shared_ptr<ThreadState> state;
+        Trampoline(F&& f, std::shared_ptr<ThreadState> s)
+            : fn(std::move(f)), state(std::move(s)) {}
         static unsigned __stdcall entry(void* p) {
-            auto* self = static_cast<Trampoline*>(p);
-            self->fn();
-            delete self;
-            return 0;
+            std::unique_ptr<Trampoline> self(static_cast<Trampoline*>(p));
+            try {
+                self->fn();
+            } catch (...) {
+                self->state->error = std::current_exception();
+            }
+            return 0;  // self 在此析构，捕获对象仍由线程函数所属线程释放
         }
     };
 
     HANDLE handle_{nullptr};
+    std::shared_ptr<ThreadState> state_;
 };
 
 } // namespace fw::detail

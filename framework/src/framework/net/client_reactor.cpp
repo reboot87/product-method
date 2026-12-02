@@ -58,6 +58,28 @@ bool rejected_before_io(const std::shared_ptr<ClientRequest>& req) {
            detail::expired(req->deadline);
 }
 
+// reactor 线程内完成请求时，request 的 reactor_keepalive 与 on_complete 捕获
+// 的 reactor 强引用不能在该线程析构——否则最后一个引用释放会触发
+// ~ClientReactor()->stop()->join(当前线程)，Windows 上死锁、POSIX 上抛异常。
+// 先把这两个引用移到 reactor 自己持有的容器，待 stop() 回到调用线程后释放。
+struct ReactorRefs {
+    void add(const std::shared_ptr<ClientRequest>& req) {
+        auto keepalive = std::move(req->reactor_keepalive);
+        auto callback = std::make_shared<ClientRequest::Complete>(std::move(req->on_complete));
+        std::lock_guard<fw::SpinLock> lock(mu);
+        if (keepalive) refs.push_back(std::move(keepalive));
+        if (*callback) refs.push_back(std::move(callback));
+    }
+
+    void clear() {
+        std::lock_guard<fw::SpinLock> lock(mu);
+        refs.clear();
+    }
+
+    fw::SpinLock mu;
+    std::vector<std::shared_ptr<void>> refs;
+};
+
 } // namespace
 
 #ifdef _WIN32
@@ -89,12 +111,16 @@ struct Op : OVERLAPPED {
     bool is_read{false};
 };
 
-void close_handle(HANDLE& handle) {
-    if (handle != INVALID_HANDLE_VALUE) {
-        CancelIoEx(handle, nullptr);
+void close_handle(HANDLE& handle, bool is_pipe) {
+    if (handle == INVALID_HANDLE_VALUE) return;
+    CancelIoEx(handle, nullptr);
+    // SOCKET 必须用 closesocket 释放；只有命名管道是普通文件句柄。
+    if (is_pipe) {
         CloseHandle(handle);
-        handle = INVALID_HANDLE_VALUE;
+    } else {
+        closesocket(reinterpret_cast<SOCKET>(handle));
     }
+    handle = INVALID_HANDLE_VALUE;
 }
 
 } // namespace
@@ -110,6 +136,7 @@ struct ClientReactor::Impl {
 
     fw::SpinLock requests_lock;
     std::map<std::uint64_t, std::shared_ptr<ClientRequest>> requests;
+    ReactorRefs deferred;
 
     Impl() {
         iocp = CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 0);
@@ -154,9 +181,11 @@ struct ClientReactor::Impl {
         for (auto& req : outstanding) {
             HANDLE handle = req->handle.exchange(INVALID_HANDLE_VALUE,
                                                  std::memory_order_acq_rel);
-            if (handle != INVALID_HANDLE_VALUE) close_handle(handle);
+            if (handle != INVALID_HANDLE_VALUE) close_handle(handle, req->is_pipe);
             complete_stopped(req);
         }
+        // 已回到调用线程：此时释放 reactor 自引用不会 self-join
+        deferred.clear();
         if (iocp != nullptr) {
             CloseHandle(iocp);
             iocp = nullptr;
@@ -269,7 +298,7 @@ struct ClientReactor::Impl {
         // 命名管道：CreateFileW 返回即已连接（本机同期语义）。
         if (CreateIoCompletionPort(handle, iocp,
                                    static_cast<ULONG_PTR>(req->id), 0) == nullptr) {
-            close_handle(handle);
+            close_handle(handle, true);
             finish(req, fail_client_result(req, "命名管道完成端口绑定失败"));
             return;
         }
@@ -439,11 +468,12 @@ struct ClientReactor::Impl {
         if (!req->done.exchange(true)) {
             if (req->on_complete) req->on_complete(std::move(result));
         }
-        HANDLE handle = req->handle.load(std::memory_order_acquire);
-        if (handle != INVALID_HANDLE_VALUE) {
-            close_handle(handle);
-            req->handle.store(INVALID_HANDLE_VALUE, std::memory_order_release);
-        }
+        // exchange 保证多线程并发进入 finish 时只有一个线程拿到句柄并关闭
+        HANDLE handle = req->handle.exchange(INVALID_HANDLE_VALUE,
+                                             std::memory_order_acq_rel);
+        if (handle != INVALID_HANDLE_VALUE) close_handle(handle, req->is_pipe);
+        // reactor 线程内不能释放 last reactor 引用，推迟到 stop() 调用线程
+        deferred.add(req);
         std::lock_guard<fw::SpinLock> lock(requests_lock);
         requests.erase(req->id);
     }
@@ -506,6 +536,7 @@ struct ClientReactor::Impl {
 
     fw::SpinLock conns_lock;
     std::map<socket_t, std::shared_ptr<Conn>> conns;
+    ReactorRefs deferred;
 
     Impl() {
         epfd = epoll_create1(0);
@@ -551,6 +582,8 @@ struct ClientReactor::Impl {
             if (fd != kInvalidSocket) close_socket(fd);
             complete_stopped(req);
         }
+        // 已回到调用线程：此时释放 reactor 自引用不会 self-join
+        deferred.clear();
         if (epfd >= 0) ::close(epfd);
         for (int fd : wake_fds) {
             if (fd >= 0) ::close(fd);
@@ -656,6 +689,8 @@ struct ClientReactor::Impl {
         if (!req->done.exchange(true)) {
             req->on_complete(std::move(result));
         }
+        // 必须在 conns.erase 销毁 request 之前摘除 reactor 自引用
+        deferred.add(req);
         const socket_t fd = req->fd.exchange(kInvalidSocket, std::memory_order_acq_rel);
         if (fd != kInvalidSocket) {
             epoll_ctl(epfd, EPOLL_CTL_DEL, fd, nullptr);

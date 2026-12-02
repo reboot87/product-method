@@ -4,6 +4,16 @@
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+extern char** environ;
+#endif
 
 namespace fw {
 
@@ -38,12 +48,53 @@ void Config::load_file(std::string_view path) {
     }
 }
 
+namespace {
+
+// APP_FOO_BAR -> foo.bar：env_key 的逆向约定，用于引入配置文件中不存在的键。
+std::string config_key_from_env(std::string_view name) {
+    std::string key;
+    key.reserve(name.size());
+    for (char c : name) {
+        key += c == '_' ? '.' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return key;
+}
+
+void for_each_env(const std::function<void(std::string_view)>& visit) {
+#ifdef _WIN32
+    LPSTR block = ::GetEnvironmentStringsA();
+    if (block == nullptr) return;
+    for (LPSTR entry = block; *entry != '\0';) {
+        const std::string_view item(entry);
+        entry += item.size() + 1;
+        visit(item);
+    }
+    ::FreeEnvironmentStringsA(block);
+#else
+    for (char** entry = environ; entry != nullptr && *entry != nullptr; ++entry) {
+        visit(*entry);
+    }
+#endif
+}
+
+} // namespace
+
 void Config::load_environment() {
     for (const auto& [key, value] : values_) {
         (void)value;
         const auto name = env_key(key);
         if (const char* v = std::getenv(name.c_str())) values_[key] = v;
     }
+
+    // 仅遍历已有键会让配置文件中不存在、但通过 APP_* 提供的键被静默忽略。
+    for_each_env([this](std::string_view item) {
+        constexpr std::string_view prefix = "APP_";
+        if (item.substr(0, prefix.size()) != prefix) return;
+        const auto eq = item.find('=');
+        if (eq == std::string_view::npos || eq == prefix.size()) return;
+        const auto name = item.substr(prefix.size(), eq - prefix.size());
+        values_[config_key_from_env(name)] = std::string(item.substr(eq + 1));
+    });
 }
 
 std::string Config::get(std::string_view key, std::string_view fallback) const {

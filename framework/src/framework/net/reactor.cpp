@@ -158,6 +158,7 @@ struct Conn {
     std::string tx_pending;
     bool tx_active = false;
     std::size_t in_flight = 0;  // 已派发未回写的帧数；tx_mutex 保护
+    bool write_shutdown = false;  // 已发出写方向 FIN；tx_mutex 保护
     std::atomic<bool> closed{false};
     SteadyTime last_activity;
 };
@@ -179,6 +180,8 @@ struct ServerReactor::Impl {
     std::size_t nthreads = 2;
 
     HANDLE iocp = nullptr;
+    // 已投递且尚未被完成线程回收的 OvCtx 数量；停机排空用。
+    std::atomic<std::size_t> outstanding_io{0};
     std::vector<fw::detail::NativeThread> workers;
     fw::detail::NativeThread acceptor;
     fw::detail::NativeThread timer;
@@ -210,6 +213,23 @@ struct ServerReactor::Impl {
         conns.erase(h);
     }
 
+    // 写方向优雅关闭：发出 FIN 后保留读方向，等对端有序断开或由
+    // idle timer / stop 回收。直接 close_conn 时若仍有 pending 读，
+    // Windows closesocket 会触发 abortive close，对端收到 WSAECONNRESET。
+    void shutdown_write(const std::shared_ptr<Conn>& conn) {
+        HANDLE h;
+        {
+            std::lock_guard<std::mutex> lock(conn->tx_mutex);
+            if (conn->closed.load(std::memory_order_acquire) ||
+                conn->write_shutdown) return;
+            conn->write_shutdown = true;
+            h = conn->handle;
+        }
+        if (h != INVALID_HANDLE_VALUE && !conn->is_pipe) {
+            shutdown_write_socket(reinterpret_cast<socket_t>(h));
+        }
+    }
+
     // ---------- I/O 投递 ----------
     void post_rx(const std::shared_ptr<Conn>& conn) {
         if (conn->closed.load(std::memory_order_acquire)) return;
@@ -218,6 +238,8 @@ struct ServerReactor::Impl {
         ctx->is_rx = true;
         ctx->length = static_cast<DWORD>(kReadChunk);
         ctx->buffer.reset(new char[kReadChunk]);
+        // 必须在提交 I/O 之前计数：同步完成可能让完成线程先跑到回收路径。
+        outstanding_io.fetch_add(1, std::memory_order_relaxed);
 
         BOOL ok = TRUE;
         DWORD err = 0;
@@ -226,6 +248,7 @@ struct ServerReactor::Impl {
             std::lock_guard<std::mutex> lock(conn->tx_mutex);
             if (conn->closed.load(std::memory_order_acquire) ||
                 conn->handle == INVALID_HANDLE_VALUE) {
+                outstanding_io.fetch_sub(1, std::memory_order_relaxed);
                 return;
             }
             if (conn->is_pipe) {
@@ -241,6 +264,7 @@ struct ServerReactor::Impl {
             }
         }
         if (!ok && err != ERROR_IO_PENDING && err != WSA_IO_PENDING) {
+            outstanding_io.fetch_sub(1, std::memory_order_relaxed);
             return;  // ctx 析构 → 连接引用释放；完成线程稍后收敛
         }
         static_cast<OvCtx*>(ctx.release());  // 所有权移交完成端口
@@ -259,6 +283,7 @@ struct ServerReactor::Impl {
             }
             conn->tx_active = true;
             ctx = std::make_unique<OvCtx>();
+            outstanding_io.fetch_add(1, std::memory_order_relaxed);
             ctx->conn = conn;
             ctx->is_rx = false;
             const std::size_t chunk = std::min<std::size_t>(conn->tx_pending.size(),
@@ -269,6 +294,7 @@ struct ServerReactor::Impl {
             conn->tx_pending.erase(0, chunk);
             if (conn->handle == INVALID_HANDLE_VALUE) {
                 conn->tx_active = false;
+                outstanding_io.fetch_sub(1, std::memory_order_relaxed);
                 return;
             }
             // 提交窗口与 close_conn 互斥，避免句柄被关闭/复用后仍被写入。
@@ -289,7 +315,10 @@ struct ServerReactor::Impl {
                 static_cast<OvCtx*>(ctx.release());
             }
         }
-        if (failed) close_conn(conn);
+        if (failed) {
+            outstanding_io.fetch_sub(1, std::memory_order_relaxed);
+            close_conn(conn);
+        }
     }
 
     void queue_response(const std::shared_ptr<Conn>& conn, std::string response) {
@@ -303,21 +332,53 @@ struct ServerReactor::Impl {
     }
 
     // ---------- 完成线程 ----------
-    void worker_loop() {
+    void worker_loop(std::size_t index) {
+        // 每个完成线程持有独立停机令牌，避免一个线程吞掉全部令牌后
+        // 其他线程永久阻塞在 GetQueuedCompletionStatus。
+        const ULONG_PTR my_shutdown_key = kShutdownKey + index + 1;
+        auto release_ctx = [this](OvCtx* ctx) {
+            delete ctx;
+            outstanding_io.fetch_sub(1, std::memory_order_acq_rel);
+        };
+        auto is_shutdown_key = [this](ULONG_PTR key) {
+            return key > kShutdownKey && key <= kShutdownKey + nthreads;
+        };
+
         for (;;) {
             DWORD bytes = 0;
             ULONG_PTR key = 0;
             OVERLAPPED* pov = nullptr;
             const BOOL ok = GetQueuedCompletionStatus(impl_iocp(), &bytes, &key,
                                                       &pov, INFINITE);
-            if (key == kShutdownKey) break;
+            if (is_shutdown_key(key)) {
+                if (key != my_shutdown_key) {
+                    // 属于其他完成线程：原样投回，确保每个线程都能收到自己的令牌。
+                    PostQueuedCompletionStatus(impl_iocp(), 0, key, nullptr);
+                    continue;
+                }
+                // 自己的令牌：排空关闭连接产生的残余完成包，回收每个 OvCtx，
+                // 否则 CloseHandle(iocp) 会丢弃完成包造成缓冲区与连接引用泄漏。
+                while (outstanding_io.load(std::memory_order_acquire) != 0) {
+                    DWORD b = 0;
+                    ULONG_PTR k = 0;
+                    OVERLAPPED* p = nullptr;
+                    GetQueuedCompletionStatus(impl_iocp(), &b, &k, &p, 200);
+                    if (p != nullptr) {
+                        release_ctx(static_cast<OvCtx*>(p));
+                    } else if (is_shutdown_key(k) && k != my_shutdown_key) {
+                        PostQueuedCompletionStatus(impl_iocp(), 0, k, nullptr);
+                    }
+                }
+                break;
+            }
             auto* ctx = static_cast<OvCtx*>(pov);
             if (ctx == nullptr) continue;
 
             auto conn = ctx->conn;
-            const bool good = ok && bytes > 0 && !conn->closed.load();
+            const bool good = ok && bytes > 0 && bytes <= ctx->length &&
+                              !conn->closed.load();
             if (!good) {
-                delete ctx;
+                release_ctx(ctx);
                 close_conn(conn);
                 continue;
             }
@@ -325,22 +386,32 @@ struct ServerReactor::Impl {
             if (ctx->is_rx) {
                 conn->rx_buf.append(ctx->buffer.get(), bytes);
                 conn->last_activity = now();
-                delete ctx;
+                release_ctx(ctx);
                 dispatch_for(conn);
             } else {
-                delete ctx;
+                // WSASend/WriteFile 允许短写：未写出的尾部必须放回队首，
+                // 否则从 tx_pending 中提前擦除的字节会永久丢失。
+                std::string unwritten;
+                if (bytes < ctx->length) {
+                    unwritten.assign(ctx->buffer.get() + bytes,
+                                     static_cast<std::size_t>(ctx->length - bytes));
+                }
+                release_ctx(ctx);
                 bool more = false;
                 {
                     std::lock_guard<std::mutex> lock(conn->tx_mutex);
                     conn->tx_active = false;
+                    if (!unwritten.empty()) conn->tx_pending.insert(0, unwritten);
                     more = !conn->tx_pending.empty() && !conn->closed.load();
                     if (conn->in_flight > 0) more = true;
                 }
                 if (more) {
                     if (!conn->tx_pending.empty()) post_tx(conn);
                 } else {
-                    // 所有已派发帧写完才关闭，避免流水线响应丢失。
-                    close_conn(conn);
+                    // 所有已派发帧写完才收尾，避免流水线响应丢失。
+                    // 只半关写方向而非立即 close_conn，否则 pending 读上的
+                    // abortive close 会让对端收到 WSAECONNRESET。
+                    shutdown_write(conn);
                 }
             }
         }
@@ -561,7 +632,7 @@ void ServerReactor::start() {
     // IOCP 完成线程
     for (std::size_t i = 0; i < impl.nthreads; ++i) {
         auto* p = &impl;
-        impl.workers.emplace_back([p] { p->worker_loop(); });
+        impl.workers.emplace_back([p, i] { p->worker_loop(i); });
     }
     // 空闲巡检线程
     impl.timer = fw::detail::NativeThread([&impl] { impl.timer_loop(); });
@@ -584,21 +655,27 @@ void ServerReactor::stop() {
     if (impl.acceptor.joinable()) impl.acceptor.join();
     if (impl.timer.joinable()) impl.timer.join();
 
-    // 2. 关闭全部连接句柄：在途 overlapped I/O 以错误完成包收敛
+    // 2. 关闭全部连接：必须走 close_conn —— 它在 tx_mutex 保护下摘除句柄，
+    //    与 post_rx/post_tx 的 I/O 提交窗口互斥；直接在这里 CancelIoEx/
+    //    CloseHandle 会让工作线程在已关闭甚至已复用的句柄上提交 I/O。
+    std::vector<std::shared_ptr<Conn>> remaining;
     {
         std::lock_guard<std::mutex> lock(impl.conns_mutex);
         for (auto& [h, conn] : impl.conns) {
-            if (conn->closed.exchange(true)) continue;
-            CancelIoEx(conn->handle, nullptr);
-            CloseHandle(conn->handle);
-            conn->handle = INVALID_HANDLE_VALUE;
+            (void)h;
+            remaining.push_back(conn);
         }
+    }
+    for (auto& conn : remaining) impl.close_conn(conn);
+    {
+        std::lock_guard<std::mutex> lock(impl.conns_mutex);
         impl.conns.clear();
     }
 
-    // 3. 令完成线程排空残余完成包后退出（关闭产生的完成包先于令牌入队）
+    // 3. 每个完成线程收到自己的令牌后进入排空模式，直到 outstanding_io
+    //    归零才退出；避免残余完成包随 IOCP 关闭而丢失、OvCtx 泄漏。
     for (std::size_t i = 0; i < impl.nthreads; ++i) {
-        PostQueuedCompletionStatus(impl.iocp, 0, kShutdownKey, nullptr);
+        PostQueuedCompletionStatus(impl.iocp, 0, kShutdownKey + i + 1, nullptr);
     }
     for (auto& t : impl.workers) {
         if (t.joinable()) t.join();
@@ -730,7 +807,10 @@ struct ServerReactor::Impl {
     // ---------- 读入与派发 ----------
     void handle_readable(const std::shared_ptr<Conn>& conn) {
         char buffer[kReadChunk];
-        while (!conn->closed.load(std::memory_order_acquire)) {
+        // 持续数据流下必须同时看停机标志，否则 stop() 写完唤醒令牌后
+        // reactor 线程会一直卡在这里，join 永远无法收敛。
+        while (running.load(std::memory_order_acquire) &&
+               !conn->closed.load(std::memory_order_acquire)) {
             ssize_t n;
             {
                 // 与 close_conn 互斥：read 调用期间 fd 不会被关闭或复用。

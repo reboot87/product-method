@@ -27,10 +27,54 @@ run() {
     return "$rc"
 }
 
+# ctest --test-dir 是 CMake 3.21+ 才有的选项。WSL 20.04 自带 3.16 时
+# 该选项被忽略，ctest 会在当前目录运行并输出 "No tests were found"，
+# 但退出码仍是 0——必须同时降级调用方式并拦截这个假阳性。
+CTEST_MAJOR=3
+CTEST_MINOR=0
+read -r CTEST_MAJOR CTEST_MINOR <<<"$("$CTEST_BIN" --version | \
+    sed -n '1s/.* \([0-9][0-9]*\)\.\([0-9][0-9]*\).*/\1 \2/p')" || true
+CTEST_MAJOR=${CTEST_MAJOR:-3}
+CTEST_MINOR=${CTEST_MINOR:-0}
+CTEST_HAS_TEST_DIR=0
+if (( CTEST_MAJOR > 3 || (CTEST_MAJOR == 3 && CTEST_MINOR >= 21) )); then
+    CTEST_HAS_TEST_DIR=1
+fi
+
+run_ctest() {
+    local dir="$1"
+    shift
+    local out
+    out="$(mktemp)"
+    local rc=0
+    log "ctest ($dir): $*"
+    if (( CTEST_HAS_TEST_DIR )); then
+        "$CTEST_BIN" --test-dir "$dir" --output-on-failure "$@" >"$out" 2>&1
+        rc=$?
+    else
+        (cd "$dir" && "$CTEST_BIN" --output-on-failure "$@") >"$out" 2>&1
+        rc=$?
+    fi
+    cat "$out"
+    if grep -q 'No tests were found' "$out"; then
+        printf '[FAILED] ctest 在构建目录中未发现任何测试（拒绝假阳性）\n'
+        FAIL=1
+        rc=1
+    elif [ "$rc" -ne 0 ]; then
+        printf '[FAILED] ctest (exit=%d)\n' "$rc"
+        FAIL=1
+    else
+        printf '[OK] ctest\n'
+    fi
+    rm -f "$out"
+    return "$rc"
+}
+
 printf 'root=%s\n' "$ROOT"
 printf 'compiler=%s\n' "$(g++ --version | head -1)"
 printf 'cmake=%s\n' "$("$CMAKE_BIN" --version | head -1)"
 printf 'ninja=%s\n' "$(ninja --version)"
+printf 'ctest=%s.%s (test-dir=%s)\n' "$CTEST_MAJOR" "$CTEST_MINOR" "$CTEST_HAS_TEST_DIR"
 
 # 1) 编译期默认 native（运行期两条后端都跑）
 run "$CMAKE_BIN" -S "$ROOT" -B "$ROOT/build/linux-native" -G Ninja \
@@ -39,7 +83,7 @@ if [ "$FAIL" -eq 0 ]; then
     run "$CMAKE_BIN" --build "$ROOT/build/linux-native" -j "$(nproc)"
 fi
 if [ "$FAIL" -eq 0 ]; then
-    run "$CTEST_BIN" --test-dir "$ROOT/build/linux-native" --output-on-failure
+    run_ctest "$ROOT/build/linux-native"
 fi
 
 # 2) 编译期默认 asio（运行期两条后端都跑）
@@ -49,7 +93,7 @@ if [ "$FAIL" -eq 0 ]; then
     run "$CMAKE_BIN" --build "$ROOT/build/linux-asio" -j "$(nproc)"
 fi
 if [ "$FAIL" -eq 0 ]; then
-    run "$CTEST_BIN" --test-dir "$ROOT/build/linux-asio" --output-on-failure
+    run_ctest "$ROOT/build/linux-asio"
 fi
 
 log "RESULT"

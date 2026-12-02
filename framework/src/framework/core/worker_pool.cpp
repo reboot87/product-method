@@ -10,8 +10,15 @@ WorkerPool::WorkerPool(std::size_t workers) {
         workers = std::max<std::size_t>(2, hw == 0 ? 2 : hw);
     }
     workers_.reserve(workers);
-    for (std::size_t i = 0; i < workers; ++i) {
-        workers_.emplace_back([this]() { worker_loop(); });
+    try {
+        for (std::size_t i = 0; i < workers; ++i) {
+            workers_.emplace_back([this]() { worker_loop(); });
+        }
+    } catch (...) {
+        // 已启动的线程处于 joinable 状态；若直接栈展开，它们的析构会
+        // std::terminate。先停机收拢，再把原始异常抛给调用方。
+        shutdown();
+        throw;
     }
 }
 
