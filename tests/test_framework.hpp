@@ -8,9 +8,9 @@
 
 namespace test {
 
-// 本测试可执行文件路径：stdio RPC 测试用 self-exec 技巧，
-// 把测试进程自己拉起为 RPC 子进程（main 里拦截 --stdio-rpc-child）。
-inline std::string g_self_path;
+// 独立 stdio RPC helper 的路径：由 --stdio-helper=<path> 注入。
+// 测试二进制不再 self-exec（ASan runtime 下 fork+exec 自身会假崩）。
+inline std::string g_stdio_helper_path;
 
 struct TestCase {
     std::string name;

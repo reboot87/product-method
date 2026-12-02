@@ -693,10 +693,14 @@ struct ClientReactor::Impl {
         deferred.add(req);
         const socket_t fd = req->fd.exchange(kInvalidSocket, std::memory_order_acq_rel);
         if (fd != kInvalidSocket) {
+            // 先摘映射再 close：fd 可能被复用给下一个请求的 socket，
+            // 晚 erase 会误删新连接映射 → 新请求的 epoll 事件被忽略直到超时。
+            {
+                std::lock_guard<fw::SpinLock> lock(conns_lock);
+                conns.erase(fd);
+            }
             epoll_ctl(epfd, EPOLL_CTL_DEL, fd, nullptr);
             close_socket(fd);
-            std::lock_guard<fw::SpinLock> lock(conns_lock);
-            conns.erase(fd);
         }
     }
 

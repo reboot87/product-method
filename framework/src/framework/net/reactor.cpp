@@ -206,11 +206,15 @@ struct ServerReactor::Impl {
             conn->handle = INVALID_HANDLE_VALUE;
         }
         if (h != INVALID_HANDLE_VALUE) {
+            // 先摘映射再关闭：句柄可能被系统复用给新 accept 的连接，
+            // 晚 erase 会误删新连接映射，导致其完成包被当成无主连接丢弃。
+            {
+                std::lock_guard<std::mutex> lock(conns_mutex);
+                conns.erase(h);
+            }
             CancelIoEx(h, nullptr);  // 中止在途 I/O：完成包会释放 OvCtx
             CloseHandle(h);
         }
-        std::lock_guard<std::mutex> lock(conns_mutex);
-        conns.erase(h);
     }
 
     // 写方向优雅关闭：发出 FIN 后保留读方向，等对端有序断开或由
@@ -743,11 +747,16 @@ struct ServerReactor::Impl {
             fd = conn->fd.exchange(-1, std::memory_order_acq_rel);
         }
         if (fd >= 0) {
+            // 必须先摘映射再 close：close 后内核可能立刻把同一个 fd 号
+            // 分配给新 accept 的连接，此时才 erase 会误删新连接的映射，
+            // 它的 epoll 事件会被当成无主连接跳过 → 请求已送达却永不响应。
+            {
+                std::lock_guard<std::mutex> lock(conns_mutex);
+                conns.erase(fd);
+            }
             epoll_ctl(epfd, EPOLL_CTL_DEL, fd, nullptr);
             ::close(fd);
         }
-        std::lock_guard<std::mutex> lock(conns_mutex);
-        conns.erase(fd);
     }
 
     // ---------- 写出 ----------

@@ -500,10 +500,10 @@ TEST(stdio_spawn_failure_reports_error) {
 }
 
 TEST(stdio_spawn_rpc_roundtrip) {
-    ASSERT_TRUE(!test::g_self_path.empty());
-    // self-exec：把测试进程自己拉起为 RPC 子进程（stdin/stdout 即通道）
+    ASSERT_TRUE(!test::g_stdio_helper_path.empty());
+    // 独立 helper 子进程：stdin/stdout 即长度前缀帧通道
     auto spawned = fw::StdioClientTransport::spawn(
-        "\"" + test::g_self_path + "\" --stdio-rpc-child", "test-child");
+        "\"" + test::g_stdio_helper_path + "\"", "test-child");
     ASSERT_TRUE(spawned.ok());
 
     // SDK 级往返：stdio 传输包装进 ApiClient，信封协议照常工作
@@ -518,8 +518,9 @@ TEST(stdio_spawn_rpc_roundtrip) {
 }
 
 TEST(stdio_call_timeout) {
+    ASSERT_TRUE(!test::g_stdio_helper_path.empty());
     auto spawned = fw::StdioClientTransport::spawn(
-        "\"" + test::g_self_path + "\" --stdio-rpc-child", "slow-child");
+        "\"" + test::g_stdio_helper_path + "\"", "slow-child");
     ASSERT_TRUE(spawned.ok());
     fw::ApiClient client(std::move(spawned.value()), "dev-token");
 
@@ -537,8 +538,9 @@ TEST(stdio_call_timeout) {
 }
 
 TEST(stdio_eof_graceful_shutdown) {
+    ASSERT_TRUE(!test::g_stdio_helper_path.empty());
     auto spawned = fw::StdioClientTransport::spawn(
-        "\"" + test::g_self_path + "\" --stdio-rpc-child", "eof-child");
+        "\"" + test::g_stdio_helper_path + "\"", "eof-child");
     ASSERT_TRUE(spawned.ok());
     auto& rpc = *spawned.value();
 
