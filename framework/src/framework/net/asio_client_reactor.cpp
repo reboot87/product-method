@@ -116,8 +116,12 @@ std::wstring pipe_path(const std::string& name) {
 
 void complete_stopped(const std::shared_ptr<ClientRequest>& req) {
     if (!req || req->done.exchange(true)) return;
-    if (req->on_complete) {
-        req->on_complete(make_error(ErrorCode::NetworkError, "客户端 reactor 已停止"));
+    try {
+        if (req->on_complete) {
+            req->on_complete(make_error(ErrorCode::NetworkError, "客户端 reactor 已停止"));
+        }
+    } catch (...) {
+        // stop() 中逐个收口：一个回调抛异常不得阻断后续请求完成。
     }
     // 不在 io 线程清空 reactor_keepalive：那会析构 reactor 并 join 当前线程。
 }
@@ -433,7 +437,12 @@ struct AsioClientReactor::Impl : public std::enable_shared_from_this<Impl> {
         if (req->done.exchange(true)) return;
         state->timer.cancel();
         if (state->stream) state->stream->close();
-        if (req->on_complete) req->on_complete(std::move(result));
+        // 用户回调异常不得穿透 io 线程（否则 run() 终止）或中断下面的收尾，
+        // 否则 reactor 自引用无法摘除、states_ 无法清理，可能造成 self-join。
+        try {
+            if (req->on_complete) req->on_complete(std::move(result));
+        } catch (...) {
+        }
         // 必须在 states_.erase / handler 析构释放 request 之前摘除 reactor 自引用
         deferred.add(req);
         std::lock_guard<fw::SpinLock> lock(states_lock_);

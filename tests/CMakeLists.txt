@@ -6,11 +6,16 @@ add_executable(unit_tests
     test_integration.cpp
     test_transport.cpp
     test_net_backend.cpp
+    test_concurrency_l1.cpp
 )
 target_link_libraries(unit_tests PRIVATE app_lib framework)
+# L1 并发回归需要直连 reactor 构造空回调请求（公共 API 做不到）。
+target_include_directories(unit_tests PRIVATE ../framework/src)
 if(WIN32)
     # native_sync.hpp 的 SRWLOCK/CONDITION_VARIABLE 需要 Vista+ 头文件声明
     target_compile_definitions(unit_tests PRIVATE _WIN32_WINNT=0x0A00)
+    # L1-4 用 GetProcessMemoryInfo / GetProcessHandleCount 采样资源增长。
+    target_link_libraries(unit_tests PRIVATE psapi)
 endif()
 apply_project_warnings(unit_tests)
 apply_sanitizers(unit_tests)

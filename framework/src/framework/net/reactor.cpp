@@ -160,7 +160,9 @@ struct Conn {
     std::size_t in_flight = 0;  // 已派发未回写的帧数；tx_mutex 保护
     bool write_shutdown = false;  // 已发出写方向 FIN；tx_mutex 保护
     std::atomic<bool> closed{false};
-    SteadyTime last_activity;
+    // 完成线程写、timer 线程读：与 asio 后端一致用原子 epoch count，
+    // 避免跨线程读写 time_point 造成数据竞争。
+    std::atomic<SteadyTime::rep> last_activity{now().time_since_epoch().count()};
 };
 
 // OVERLAPPED 扩展：携带连接与缓冲，完成时由完成线程释放。
@@ -221,16 +223,16 @@ struct ServerReactor::Impl {
     // idle timer / stop 回收。直接 close_conn 时若仍有 pending 读，
     // Windows closesocket 会触发 abortive close，对端收到 WSAECONNRESET。
     void shutdown_write(const std::shared_ptr<Conn>& conn) {
-        HANDLE h;
-        {
-            std::lock_guard<std::mutex> lock(conn->tx_mutex);
-            if (conn->closed.load(std::memory_order_acquire) ||
-                conn->write_shutdown) return;
-            conn->write_shutdown = true;
-            h = conn->handle;
-        }
-        if (h != INVALID_HANDLE_VALUE && !conn->is_pipe) {
-            shutdown_write_socket(reinterpret_cast<socket_t>(h));
+        // 与 close_conn 共用 tx_mutex：从取句柄到发出 FIN 的整个窗口内，
+        // close_conn 不能关闭并让系统把该句柄复用给新连接，否则 FIN 会
+        // 落到新连接的 socket 上。
+        std::lock_guard<std::mutex> lock(conn->tx_mutex);
+        if (conn->closed.load(std::memory_order_acquire) ||
+            conn->write_shutdown ||
+            conn->handle == INVALID_HANDLE_VALUE) return;
+        conn->write_shutdown = true;
+        if (!conn->is_pipe) {
+            shutdown_write_socket(reinterpret_cast<socket_t>(conn->handle));
         }
     }
 
@@ -389,7 +391,8 @@ struct ServerReactor::Impl {
 
             if (ctx->is_rx) {
                 conn->rx_buf.append(ctx->buffer.get(), bytes);
-                conn->last_activity = now();
+                conn->last_activity.store(now().time_since_epoch().count(),
+                                          std::memory_order_relaxed);
                 release_ctx(ctx);
                 dispatch_for(conn);
             } else {
@@ -497,7 +500,8 @@ struct ServerReactor::Impl {
                 auto conn = std::make_shared<Conn>();
                 conn->handle = reinterpret_cast<HANDLE>(client);
                 conn->is_pipe = false;
-                conn->last_activity = now();
+                conn->last_activity.store(now().time_since_epoch().count(),
+                                          std::memory_order_relaxed);
                 {
                     std::lock_guard<std::mutex> lock(conns_mutex);
                     conns[conn->handle] = conn;
@@ -553,7 +557,8 @@ struct ServerReactor::Impl {
             auto conn = std::make_shared<Conn>();
             conn->handle = client;
             conn->is_pipe = true;
-            conn->last_activity = now();
+            conn->last_activity.store(now().time_since_epoch().count(),
+                                      std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> lock(conns_mutex);
                 conns[client] = conn;
@@ -582,7 +587,9 @@ struct ServerReactor::Impl {
             {
                 std::lock_guard<std::mutex> lock(conns_mutex);
                 for (auto& [h, conn] : conns) {
-                    if (idle_expired(conn->last_activity)) idle.push_back(conn);
+                    const SteadyTime last{SteadyTime::duration(
+                        conn->last_activity.load(std::memory_order_relaxed))};
+                    if (idle_expired(last)) idle.push_back(conn);
                 }
             }
             for (auto& conn : idle) close_conn(conn);

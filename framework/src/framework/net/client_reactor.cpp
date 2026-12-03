@@ -42,8 +42,12 @@ SteadyTime default_deadline() {
 // 否则 submit_and_wait 的 Pending::take() 会永久阻塞。
 void complete_stopped(const std::shared_ptr<ClientRequest>& req) {
     if (!req || req->done.exchange(true)) return;
-    if (req->on_complete) {
-        req->on_complete(make_error(ErrorCode::NetworkError, "客户端 reactor 已停止"));
+    try {
+        if (req->on_complete) {
+            req->on_complete(make_error(ErrorCode::NetworkError, "客户端 reactor 已停止"));
+        }
+    } catch (...) {
+        // stop() 中逐个收口：一个回调抛异常不得阻断后续请求完成。
     }
     // reactor_keepalive 由 Impl 释放请求后在 stop() 的调用线程自然解除，
     // 不能在 reactor 线程清空——那会让 ClientReactor 析构并 join 当前线程。
@@ -91,7 +95,12 @@ struct ReactorRefs {
 namespace {
 
 constexpr ULONG_PTR kWakeKey = 3;
+// 停机令牌基数：实际令牌为 kShutdownKey+1 .. +N，每个 worker 一个。
 constexpr ULONG_PTR kShutdownKey = 4;
+
+bool is_shutdown_key(ULONG_PTR key, std::size_t count) {
+    return key > kShutdownKey && key <= kShutdownKey + count;
+}
 
 std::wstring pipe_path(const std::string& name) {
     if (name.empty()) return {};
@@ -130,6 +139,13 @@ struct ClientReactor::Impl {
     LPFN_CONNECTEX connect_ex{nullptr};
     std::vector<fw::detail::NativeThread> workers;
     std::atomic<bool> running{false};
+    // 已提交且尚未被完成线程回收的 Op 数量；停机排空用。
+    std::atomic<std::size_t> outstanding_io{0};
+
+    void release_op(Op* op) {
+        delete op;
+        outstanding_io.fetch_sub(1, std::memory_order_release);
+    }
 
     fw::SpinLock queue_lock;
     std::vector<std::shared_ptr<ClientRequest>> submissions;
@@ -155,15 +171,10 @@ struct ClientReactor::Impl {
 
     void stop() {
         if (!running.exchange(false)) return;
-        // 每个完成线程各投递一个 shut down 包：IOCP 不保证哪个线程取到哪个包。
-        for (std::size_t i = 0; i < workers.size(); ++i) {
-            PostQueuedCompletionStatus(iocp, 0, kShutdownKey, nullptr);
-        }
-        for (auto& worker : workers) {
-            if (worker.joinable()) worker.join();
-        }
-        workers.clear();
-        // join 之后不再有线程改动这两个容器：统一失败所有在途/排队请求。
+
+        // 1. 先关闭全部在途请求的句柄：CancelIoEx 触发的完成包必须在 worker
+        //    进入排空模式前生成，否则会随 IOCP 关闭被丢弃、泄漏 Op/缓冲区。
+        //    通过 io_mutex 与 I/O 提交窗口互斥。
         std::vector<std::shared_ptr<ClientRequest>> outstanding;
         {
             std::lock_guard<fw::SpinLock> lock(requests_lock);
@@ -179,11 +190,23 @@ struct ClientReactor::Impl {
             submissions.clear();
         }
         for (auto& req : outstanding) {
+            std::lock_guard<std::mutex> lock(req->io_mutex);
             HANDLE handle = req->handle.exchange(INVALID_HANDLE_VALUE,
                                                  std::memory_order_acq_rel);
             if (handle != INVALID_HANDLE_VALUE) close_handle(handle, req->is_pipe);
-            complete_stopped(req);
         }
+
+        // 2. 每个完成线程各投递一个独立的令牌：IOCP 不保证哪个线程取到哪个包。
+        for (std::size_t i = 0; i < workers.size(); ++i) {
+            PostQueuedCompletionStatus(iocp, 0, kShutdownKey + i + 1, nullptr);
+        }
+        for (auto& worker : workers) {
+            if (worker.joinable()) worker.join();
+        }
+        workers.clear();
+
+        // 3. join 之后不再有线程改动请求状态：统一失败所有请求。
+        for (auto& req : outstanding) complete_stopped(req);
         // 已回到调用线程：此时释放 reactor 自引用不会 self-join
         deferred.clear();
         if (iocp != nullptr) {
@@ -197,7 +220,9 @@ struct ClientReactor::Impl {
         constexpr std::size_t count = 2;
         for (std::size_t i = 0; i < count; ++i) {
             auto* self = this;
-            workers.emplace_back(fw::detail::NativeThread([self] { self->worker_loop(); }));
+            workers.emplace_back(fw::detail::NativeThread([self, i] {
+                self->worker_loop(i);
+            }));
         }
     }
 
@@ -277,20 +302,34 @@ struct ClientReactor::Impl {
             handle = reinterpret_cast<HANDLE>(fd);
             auto* op = new Op();
             op->req = req;
-            req->pending.fetch_add(1, std::memory_order_release);
-            req->handle.store(handle, std::memory_order_release);
-            if (connect_ex == nullptr ||
-                !connect_ex(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr),
-                            nullptr, 0, nullptr, op)) {
-                const int err = WSAGetLastError();
-                if (connect_ex == nullptr || err != ERROR_IO_PENDING) {
-                    req->pending.fetch_sub(1, std::memory_order_release);
-                    delete op;
-                    closesocket(fd);
-                    req->handle.store(INVALID_HANDLE_VALUE, std::memory_order_release);
-                    finish(req, fail_client_result(req, "TCP 连接失败"));
-                    return;
+            bool abandon = false;
+            {
+                std::lock_guard<std::mutex> lock(req->io_mutex);
+                if (req->done.load(std::memory_order_acquire)) {
+                    // tick/stop 已在提交前收口：fd 尚未交给请求，自行回收。
+                    abandon = true;
+                } else {
+                    req->handle.store(handle, std::memory_order_release);
+                    // 必须在提交 I/O 之前计数：同步完成可能让完成线程先跑到回收路径。
+                    outstanding_io.fetch_add(1, std::memory_order_relaxed);
+                    if (connect_ex == nullptr ||
+                        !connect_ex(fd, reinterpret_cast<sockaddr*>(&addr),
+                                    sizeof(addr), nullptr, 0, nullptr, op)) {
+                        const int err = WSAGetLastError();
+                        if (connect_ex == nullptr || err != ERROR_IO_PENDING) {
+                            outstanding_io.fetch_sub(1, std::memory_order_relaxed);
+                            req->handle.store(INVALID_HANDLE_VALUE,
+                                              std::memory_order_release);
+                            abandon = true;
+                        }
+                    }
                 }
+            }
+            if (abandon) {
+                delete op;
+                closesocket(fd);
+                finish(req, fail_client_result(req, "TCP 连接失败"));
+                return;
             }
             return;  // 连接完成后由完成线程继续
         }
@@ -302,8 +341,21 @@ struct ClientReactor::Impl {
             finish(req, fail_client_result(req, "命名管道完成端口绑定失败"));
             return;
         }
-        req->handle.store(handle, std::memory_order_release);
-        req->connected.store(true, std::memory_order_release);
+        bool abandon = false;
+        {
+            std::lock_guard<std::mutex> lock(req->io_mutex);
+            if (req->done.load(std::memory_order_acquire)) {
+                abandon = true;
+            } else {
+                req->handle.store(handle, std::memory_order_release);
+                req->connected.store(true, std::memory_order_release);
+            }
+        }
+        if (abandon) {
+            close_handle(handle, true);
+            finish(req, fail_client_result(req, "命名管道连接已停止"));
+            return;
+        }
         post_write(req);
     }
 
@@ -319,67 +371,94 @@ struct ClientReactor::Impl {
     }
 
     void post_write(const std::shared_ptr<ClientRequest>& req) {
-        HANDLE handle = req->handle.load(std::memory_order_acquire);
-        if (handle == INVALID_HANDLE_VALUE || req->done.load(std::memory_order_acquire)) {
-            return;
-        }
-        if (req->sent >= req->wire.size()) {
-            req->delivered.store(true, std::memory_order_release);
-            post_read(req);
-            return;
-        }
-        const std::size_t chunk = std::min(kWriteChunk, req->wire.size() - req->sent);
-        auto* op = new Op();
-        op->req = req;
-        op->length = static_cast<DWORD>(chunk);
-        op->buffer.reset(new char[chunk]);
-        std::memcpy(op->buffer.get(), req->wire.data() + req->sent, chunk);
-        req->pending.fetch_add(1, std::memory_order_release);
+        // 整个「取句柄 → 提交 WSASend/WriteFile」窗口与 finish 的关闭窗口互斥：
+        // 否则另一个 worker 的 tick 可在两次 load 之间关闭并让系统复用句柄，
+        // I/O 就会落到新连接上。
+        std::unique_ptr<Op> op;
+        bool switch_to_read = false;
+        bool failed = false;
+        {
+            std::lock_guard<std::mutex> lock(req->io_mutex);
+            const HANDLE handle = req->handle.load(std::memory_order_relaxed);
+            if (handle == INVALID_HANDLE_VALUE ||
+                req->done.load(std::memory_order_acquire)) return;
+            if (req->sent >= req->wire.size()) {
+                req->delivered.store(true, std::memory_order_release);
+                switch_to_read = true;
+            } else {
+                const std::size_t chunk = std::min(kWriteChunk, req->wire.size() - req->sent);
+                op.reset(new Op());
+                op->req = req;
+                op->length = static_cast<DWORD>(chunk);
+                op->buffer.reset(new char[chunk]);
+                std::memcpy(op->buffer.get(), req->wire.data() + req->sent, chunk);
+                outstanding_io.fetch_add(1, std::memory_order_relaxed);
 
-        BOOL ok = TRUE;
-        DWORD err = 0;
-        if (req->is_pipe) {
-            ok = WriteFile(handle, op->buffer.get(), op->length, nullptr, op);
-            if (!ok) err = GetLastError();
-        } else {
-            WSABUF wsa{op->length, op->buffer.get()};
-            ok = WSASend(reinterpret_cast<SOCKET>(handle), &wsa, 1, nullptr, 0, op, nullptr) == 0;
-            if (!ok) err = static_cast<DWORD>(WSAGetLastError());
+                BOOL ok = TRUE;
+                DWORD err = 0;
+                if (req->is_pipe) {
+                    ok = WriteFile(handle, op->buffer.get(), op->length,
+                                   nullptr, op.get());
+                    if (!ok) err = GetLastError();
+                } else {
+                    WSABUF wsa{op->length, op->buffer.get()};
+                    ok = WSASend(reinterpret_cast<SOCKET>(handle), &wsa, 1,
+                                 nullptr, 0, op.get(), nullptr) == 0;
+                    if (!ok) err = static_cast<DWORD>(WSAGetLastError());
+                }
+                if (!ok && err != ERROR_IO_PENDING && err != WSA_IO_PENDING) {
+                    outstanding_io.fetch_sub(1, std::memory_order_relaxed);
+                    failed = true;
+                } else {
+                    op.release();  // 所有权交给 IOCP，完成时由完成线程回收
+                }
+            }
         }
-        if (!ok && err != ERROR_IO_PENDING && err != WSA_IO_PENDING) {
-            req->pending.fetch_sub(1, std::memory_order_release);
-            delete op;
-            finish(req, fail_client_result(req, req->is_pipe ? "管道发送请求失败" : "TCP 发送请求失败"));
+        // finish / post_read 都在锁外调用，避免重入 io_mutex。
+        if (switch_to_read) {
+            post_read(req);
+        } else if (failed) {
+            finish(req, fail_client_result(
+                            req, req->is_pipe ? "管道发送请求失败" : "TCP 发送请求失败"));
         }
     }
 
     void post_read(const std::shared_ptr<ClientRequest>& req) {
-        HANDLE handle = req->handle.load(std::memory_order_acquire);
-        if (handle == INVALID_HANDLE_VALUE || req->done.load(std::memory_order_acquire)) {
-            return;
-        }
-        auto* op = new Op();
-        op->req = req;
-        op->is_read = true;
-        op->length = static_cast<DWORD>(kReadChunk);
-        op->buffer.reset(new char[kReadChunk]);
-        req->pending.fetch_add(1, std::memory_order_release);
+        std::unique_ptr<Op> op;
+        bool failed = false;
+        {
+            std::lock_guard<std::mutex> lock(req->io_mutex);
+            const HANDLE handle = req->handle.load(std::memory_order_relaxed);
+            if (handle == INVALID_HANDLE_VALUE ||
+                req->done.load(std::memory_order_acquire)) return;
+            op.reset(new Op());
+            op->req = req;
+            op->is_read = true;
+            op->length = static_cast<DWORD>(kReadChunk);
+            op->buffer.reset(new char[kReadChunk]);
+            outstanding_io.fetch_add(1, std::memory_order_relaxed);
 
-        BOOL ok = TRUE;
-        DWORD err = 0;
-        if (req->is_pipe) {
-            ok = ReadFile(handle, op->buffer.get(), op->length, nullptr, op);
-            if (!ok) err = GetLastError();
-        } else {
-            WSABUF wsa{op->length, op->buffer.get()};
-            DWORD flags = 0;
-            ok = WSARecv(reinterpret_cast<SOCKET>(handle), &wsa, 1, nullptr, &flags,
-                         op, nullptr) == 0;
-            if (!ok) err = static_cast<DWORD>(WSAGetLastError());
+            BOOL ok = TRUE;
+            DWORD err = 0;
+            if (req->is_pipe) {
+                ok = ReadFile(handle, op->buffer.get(), op->length,
+                              nullptr, op.get());
+                if (!ok) err = GetLastError();
+            } else {
+                WSABUF wsa{op->length, op->buffer.get()};
+                DWORD flags = 0;
+                ok = WSARecv(reinterpret_cast<SOCKET>(handle), &wsa, 1,
+                             nullptr, &flags, op.get(), nullptr) == 0;
+                if (!ok) err = static_cast<DWORD>(WSAGetLastError());
+            }
+            if (!ok && err != ERROR_IO_PENDING && err != WSA_IO_PENDING) {
+                outstanding_io.fetch_sub(1, std::memory_order_relaxed);
+                failed = true;
+            } else {
+                op.release();
+            }
         }
-        if (!ok && err != ERROR_IO_PENDING && err != WSA_IO_PENDING) {
-            req->pending.fetch_sub(1, std::memory_order_release);
-            delete op;
+        if (failed) {
             finish(req, fail_client_result(req, "等待响应失败"));
         }
     }
@@ -390,22 +469,28 @@ struct ClientReactor::Impl {
         const bool was_connected = req->connected.load(std::memory_order_acquire);
         std::string chunk;
         if (is_read && bytes > 0) chunk.assign(data, bytes);
-        delete op;
-        req->pending.fetch_sub(1, std::memory_order_release);
+        release_op(op);
         if (req->done.load(std::memory_order_acquire) || !ok) {
             finish(req, fail_client_result(req, "请求 I/O 失败"));
             return;
         }
         if (!was_connected) {
-            // ConnectEx 完成
-            const SOCKET fd = reinterpret_cast<SOCKET>(req->handle.load(std::memory_order_acquire));
-            // ConnectEx 契约：成功后必须用 SO_UPDATE_CONNECT_CONTEXT 更新
-            // socket 上下文，否则 shutdown/getpeername 等后续操作会失败。
-            setsockopt(fd, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, nullptr, 0);
-            int nodelay = 1;
-            setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
-                       reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-            req->connected.store(true, std::memory_order_release);
+            // ConnectEx 完成：setsockopt 也必须在同一关闭窗口内完成，
+            // 否则 fd 可能已被另一个 worker 关闭并复用。
+            {
+                std::lock_guard<std::mutex> lock(req->io_mutex);
+                const HANDLE h = req->handle.load(std::memory_order_relaxed);
+                if (h == INVALID_HANDLE_VALUE ||
+                    req->done.load(std::memory_order_acquire)) return;
+                const SOCKET fd = reinterpret_cast<SOCKET>(h);
+                // ConnectEx 契约：成功后必须用 SO_UPDATE_CONNECT_CONTEXT 更新
+                // socket 上下文，否则 shutdown/getpeername 等后续操作会失败。
+                setsockopt(fd, SOL_SOCKET, SO_UPDATE_CONNECT_CONTEXT, nullptr, 0);
+                int nodelay = 1;
+                setsockopt(fd, IPPROTO_TCP, TCP_NODELAY,
+                           reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+                req->connected.store(true, std::memory_order_release);
+            }
             post_write(req);
             return;
         }
@@ -456,8 +541,12 @@ struct ClientReactor::Impl {
             }
         }
         for (auto& req : expired) {
-            HANDLE handle = req->handle.load(std::memory_order_acquire);
-            if (handle != INVALID_HANDLE_VALUE) CancelIoEx(handle, nullptr);
+            {
+                // 与 I/O 提交、finish 的关闭共用窗口：不对已复用句柄调用 CancelIoEx。
+                std::lock_guard<std::mutex> lock(req->io_mutex);
+                const HANDLE handle = req->handle.load(std::memory_order_relaxed);
+                if (handle != INVALID_HANDLE_VALUE) CancelIoEx(handle, nullptr);
+            }
             const bool is_cancelled = req->cancel && req->cancel->is_cancelled() &&
                                       !req->delivered.load(std::memory_order_acquire);
             finish(req, fail_client_result(req, is_cancelled ? "调用已取消" : "请求超时"));
@@ -466,25 +555,56 @@ struct ClientReactor::Impl {
 
     void finish(const std::shared_ptr<ClientRequest>& req, Result<std::string> result) {
         if (!req->done.exchange(true)) {
-            if (req->on_complete) req->on_complete(std::move(result));
+            // 用户回调异常不得穿透 reactor 线程或中断下面的句柄关闭与
+            // deferred 摘除（后者缺失会导致 stop() 在 reactor 线程 self-join）。
+            try {
+                if (req->on_complete) req->on_complete(std::move(result));
+            } catch (...) {
+            }
         }
-        // exchange 保证多线程并发进入 finish 时只有一个线程拿到句柄并关闭
-        HANDLE handle = req->handle.exchange(INVALID_HANDLE_VALUE,
-                                             std::memory_order_acq_rel);
-        if (handle != INVALID_HANDLE_VALUE) close_handle(handle, req->is_pipe);
+        // exchange 保证多线程并发进入 finish 时只有一个线程拿到句柄并关闭；
+        // io_mutex 与 I/O 提交窗口互斥，避免关闭/复用与 WSASend/WSARecv 交错。
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        {
+            std::lock_guard<std::mutex> lock(req->io_mutex);
+            handle = req->handle.exchange(INVALID_HANDLE_VALUE,
+                                          std::memory_order_acq_rel);
+            if (handle != INVALID_HANDLE_VALUE) close_handle(handle, req->is_pipe);
+        }
         // reactor 线程内不能释放 last reactor 引用，推迟到 stop() 调用线程
         deferred.add(req);
         std::lock_guard<fw::SpinLock> lock(requests_lock);
         requests.erase(req->id);
     }
 
-    void worker_loop() {
+    void worker_loop(std::size_t index) {
+        const ULONG_PTR my_shutdown_key = kShutdownKey + index + 1;
         for (;;) {
             DWORD bytes = 0;
             ULONG_PTR key = 0;
             OVERLAPPED* pov = nullptr;
             const BOOL ok = GetQueuedCompletionStatus(iocp, &bytes, &key, &pov, kTickMs);
-            if (key == kShutdownKey) break;
+            if (is_shutdown_key(key, workers.size())) {
+                if (key != my_shutdown_key) {
+                    // 属于其他完成线程：原样投回，确保每个线程都能收到自己的令牌。
+                    PostQueuedCompletionStatus(iocp, 0, key, nullptr);
+                    continue;
+                }
+                // 自己的令牌：排空残余完成包（含 CancelIoEx 产生的取消包），
+                // 回收每个 Op，否则 CloseHandle(iocp) 会丢弃完成包造成泄漏。
+                while (outstanding_io.load(std::memory_order_acquire) != 0) {
+                    DWORD b = 0;
+                    ULONG_PTR k = 0;
+                    OVERLAPPED* p = nullptr;
+                    GetQueuedCompletionStatus(iocp, &b, &k, &p, 200);
+                    if (p != nullptr) {
+                        release_op(static_cast<Op*>(p));
+                    } else if (is_shutdown_key(k, workers.size()) && k != my_shutdown_key) {
+                        PostQueuedCompletionStatus(iocp, 0, k, nullptr);
+                    }
+                }
+                break;
+            }
             if (!ok && pov == nullptr) {
                 tick();
                 continue;
@@ -496,7 +616,7 @@ struct ClientReactor::Impl {
             auto* op = static_cast<Op*>(pov);
             if (op == nullptr) continue;
             auto req = op->req.lock();
-            if (!req) { delete op; continue; }  // 请求已完成：迟到完成包仅回收 Op
+            if (!req) { release_op(op); continue; }  // 请求已完成：迟到完成包仅回收 Op
             on_completion(req, op, op->buffer.get(), bytes, ok);
         }
         tick();
@@ -687,7 +807,12 @@ struct ClientReactor::Impl {
 
     void finish(const std::shared_ptr<ClientRequest>& req, Result<std::string> result) {
         if (!req->done.exchange(true)) {
-            req->on_complete(std::move(result));
+            // on_complete 可为空，且用户回调异常不得穿透 reactor 线程或
+            // 中断下面的 deferred 摘除（否则 self-join）。
+            try {
+                if (req->on_complete) req->on_complete(std::move(result));
+            } catch (...) {
+            }
         }
         // 必须在 conns.erase 销毁 request 之前摘除 reactor 自引用
         deferred.add(req);

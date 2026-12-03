@@ -60,7 +60,14 @@ IoOutcome overlapped_chunk(HANDLE handle, HANDLE event, char* buffer, DWORD size
         // WAIT_TIMEOUT：继续等到 deadline（取消由 CancelIoEx 回调唤醒）。
     }
     CancelIoEx(handle, &ov);
-    WaitForSingleObject(ov.hEvent, 1000);
+    // CancelIoEx 只是请求取消：event 被置位不代表 I/O 已真正收口，
+    // 内核仍可能写栈上 ov 的 Internal/InternalHigh。必须等
+    // GetOverlappedResult 不再返回 ERROR_IO_PENDING，ov 才能安全出栈。
+    DWORD ignored = 0;
+    while (!GetOverlappedResult(handle, &ov, &ignored, FALSE) &&
+           GetLastError() == ERROR_IO_PENDING) {
+        WaitForSingleObject(ov.hEvent, 10);
+    }
     timed_out = true;
     return IoOutcome::Error;
 }

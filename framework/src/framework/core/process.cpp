@@ -337,6 +337,25 @@ Result<ProcessIpc> spawn_stdio_process(const std::string& command_line) {
     }
     if (pid == 0) {
         // 子进程：标准流接通道，其余全部关闭后 exec。
+        // 若父进程关闭了 fd 0/1/2（守护进程常见），pipe() 可能返回这些低位
+        // 描述符：dup2(0,0) 是 no-op，随后的 close(0) 会关掉刚接好的 stdin；
+        // dup2 还可能覆盖 err_pipe[1] 导致 exec 失败无法回传。先把所有管道端
+        // 移到 >=3 再重定向，F_DUPFD_CLOEXEC 保留 err 写端的 exec 关闭语义。
+        auto move_above_stdio = [](int& fd) {
+            if (fd > STDERR_FILENO) return;
+            const int moved = ::fcntl(fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+            if (moved >= 0) {
+                ::close(fd);
+                fd = moved;
+            }
+        };
+        move_above_stdio(in_pipe[0]);
+        move_above_stdio(in_pipe[1]);
+        move_above_stdio(out_pipe[0]);
+        move_above_stdio(out_pipe[1]);
+        move_above_stdio(err_pipe[0]);
+        move_above_stdio(err_pipe[1]);
+
         ::dup2(in_pipe[0], STDIN_FILENO);
         ::dup2(out_pipe[1], STDOUT_FILENO);
         ::close(in_pipe[0]); ::close(in_pipe[1]);

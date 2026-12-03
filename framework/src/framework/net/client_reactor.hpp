@@ -55,16 +55,19 @@ struct ClientRequest {
     std::atomic<bool> delivered{false};  // 请求帧是否已完整写出（决定超时/取消语义）
     std::atomic<bool> done{false};       // 完成保证：CAS 后 on_complete 恰好一次
 
-    // reactor 独占的连接状态（提交后只由 reactor 线程读写）
+    // 连接状态。IOCP 有多个 worker，tick()/finish() 可能在另一个 worker
+    // 上并发关闭句柄，因此 Windows 侧用 io_mutex 封住「取句柄 → 提交
+    // overlapped I/O」与「摘句柄 → 关闭」两个窗口（与服务端 tx_mutex 同构）。
+    // POSIX 侧只有单个 reactor 线程，无需额外同步。
 #ifdef _WIN32
     std::atomic<HANDLE> handle{INVALID_HANDLE_VALUE};
+    std::mutex io_mutex;
 #else
     std::atomic<int> fd{-1};
 #endif
     std::atomic<bool> connected{false};
     std::size_t sent{0};
     std::string rx_buf;
-    std::atomic<int> pending{0};  // 在途 overlapped 操作数（Windows）
 };
 
 // 请求 id：IOCP 保留完成键 3/4，从 1000 起避开。两种后端共用。
