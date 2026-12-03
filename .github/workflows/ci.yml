@@ -96,7 +96,7 @@ jobs:
         run: cmake --build --preset dev
 
       - name: Test
-        run: ctest --test-dir build/dev --output-on-failure
+        run: bash tools/ctest_safe.sh --test-dir build/dev --output-on-failure
 
   stability:
     runs-on: ubuntu-24.04
