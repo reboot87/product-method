@@ -14,7 +14,11 @@
 #include <windows.h>
 #include <psapi.h>
 #else
+#include <arpa/inet.h>
+#include <cerrno>
 #include <csignal>
+#include <netinet/in.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -261,5 +265,68 @@ TEST(reactor_stop_drains_inflight_io_without_leak) {
               << before_handles << " -> " << after_handles << '\n';
     ASSERT_TRUE(growth < 16u * 1024u * 1024u);
     ASSERT_TRUE(after_handles <= before_handles + 64);
+}
+#endif
+
+#ifndef _WIN32
+// L1-9（asio POSIX）：服务端写完响应后不得主动 shutdown(SHUT_WR)。
+// 帧由 LengthPrefix 自定界，客户端读到完整帧即自行关闭；服务端保持读方向，
+// 由对端 FIN 经 start_read 的 bytes==0 收口。若写完即发 FIN，FIN 与本端
+// 仍挂着的读回调、客户端 read/close 交叉，16 线程压测出现 EOF/EPIPE。
+// 验收：原始 socket 读满响应帧后保持连接，服务端不应先发 FIN
+// （recv 阻塞至超时 = EAGAIN/EWOULDBLOCK，而非立即返回 0）。
+TEST(asio_server_keeps_write_side_open_after_response) {
+    if (fw::net_backend() != fw::NetBackend::Asio) return;
+
+    fw::Server server(ok_response);
+    ASSERT_TRUE(server.listen("tcp://127.0.0.1:19143", nullptr));
+
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_TRUE(fd >= 0);
+    struct FdGuard {
+        int fd;
+        ~FdGuard() { ::close(fd); }
+    } guard{fd};
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(19143);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ASSERT_TRUE(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+
+    fw::Request request;
+    request.method = "GET";
+    request.path = "/no-fin";
+    const std::string wire = fw::LengthPrefixedJsonCodec{}.encode_request(request);
+    ASSERT_TRUE(::send(fd, wire.data(), wire.size(), 0) ==
+                static_cast<ssize_t>(wire.size()));
+
+    // 读满一帧响应，但不关闭客户端连接——这样才能观察服务端是否先发 FIN。
+    std::string buffer;
+    char chunk[4096];
+    bool got_frame = false;
+    const auto deadline = Clock::now() + std::chrono::seconds(3);
+    while (Clock::now() < deadline) {
+        const ssize_t n = ::recv(fd, chunk, sizeof(chunk), 0);
+        ASSERT_TRUE(n > 0);
+        buffer.append(chunk, static_cast<std::size_t>(n));
+        const auto frame = fw::LengthPrefixedJsonCodec::take_frame(buffer);
+        if (frame.complete) {
+            ASSERT_TRUE(frame.error.empty());
+            got_frame = true;
+            break;
+        }
+    }
+    ASSERT_TRUE(got_frame);
+
+    // 500ms 收不到任何字节且无 FIN：recv 超时（-1 / EAGAIN）。
+    // 修复前此刻服务端已 shutdown(SHUT_WR)，recv 立即返回 0（对端 FIN）。
+    timeval timeout{0, 500000};
+    ASSERT_TRUE(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                             sizeof(timeout)) == 0);
+    const ssize_t probe = ::recv(fd, chunk, sizeof(chunk), 0);
+    server.stop();
+    ASSERT_TRUE(probe < 0);
+    ASSERT_TRUE(errno == EAGAIN || errno == EWOULDBLOCK);
 }
 #endif

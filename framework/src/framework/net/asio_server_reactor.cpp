@@ -302,18 +302,21 @@ struct AsioServerReactor::Impl : public std::enable_shared_from_this<Impl> {
                 if (bytes < chunk) {
                     conn->tx_pending.insert(0, buffer->data() + bytes, chunk - bytes);
                 }
-                // 所有已派发帧都回写完毕才收尾：流水线请求不能让先完成的
-                // 响应关掉连接，导致后完成的响应被丢弃。
-                // 优雅关闭：shutdown(SHUT_WR) 正常发出 FIN，保留读方向等对端
-                // 有序断开。不能直接 close_conn()——在仍有 pending 读的
-                // socket 上 closesocket（Windows）会触发 abortive close，
-                // 对端 read 收到 WSAECONNRESET(10054) 而非正常 EOF，
-                // 这正是"微秒级即时派发"暴露、2ms 轮询掩盖的偶发 RST 根因。
-                // 读方向最终由对端 FIN（start_read 的 bytes==0）或 idle
-                // timer 收敛；stop() 亦强制回收。
-                if (conn->tx_pending.empty() && conn->in_flight == 0) {
-                    conn->stream->shutdown_write();
-                } else {
+                // 全部写完即可；不主动 shutdown(SHUT_WR) 也不 close_conn()。
+                // 帧由 LengthPrefix 自定界，客户端读到完整帧就自行关闭，
+                // 本端 start_read 收到 bytes==0（对端 FIN）时由 close_conn
+                // 经 strand 单一入口收敛，idle timer / stop() 兜底。
+                //
+                // 此前写完即 shutdown_write()：FIN 与本端仍挂着的读回调、
+                // 客户端 read/close 交叉，strace 实测 shutdown(SHUT_WR) 后
+                // fd 复用窗口内出现 sendto EPIPE / 对端 EOF（16 线程稳定复现）。
+                // 改为写完立即 close_conn() 也不行：idle timer / stop() 在
+                // strand 外关闭 socket，与 strand 内 start_read 的读回调链
+                // 竞态；asio 对已关闭 socket 发起 async_read_some 是 UB，
+                // ASan 实测 epoll_reactor::start_op 访问 null descriptor_state
+                // 而 SEGV。故把连接收敛完全交给「对端 FIN → 读回调 → close」，
+                // 不在写完路径引入任何 socket 状态变更。
+                if (!conn->tx_pending.empty()) {
                     self->flush(conn);
                 }
             }));
