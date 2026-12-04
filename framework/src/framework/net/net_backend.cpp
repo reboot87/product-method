@@ -44,19 +44,29 @@ std::unique_ptr<IServerReactor> make_server_reactor(
     ServerFrameHandler on_frame,
     std::unique_ptr<WorkerPool> pool,
     std::size_t reactor_threads) {
+#ifdef __APPLE__
+    // macOS 无 epoll，native POSIX 后端不可用；工厂恒返回 asio（kqueue）。
+    return std::make_unique<AsioServerReactor>(
+        std::move(extractor), std::move(on_frame), std::move(pool), reactor_threads);
+#else
     if (fw::net_backend() == NetBackend::Asio) {
         return std::make_unique<AsioServerReactor>(
             std::move(extractor), std::move(on_frame), std::move(pool), reactor_threads);
     }
     return std::make_unique<ServerReactor>(
         std::move(extractor), std::move(on_frame), std::move(pool), reactor_threads);
+#endif
 }
 
 std::shared_ptr<IClientReactor> make_client_reactor() {
+#ifdef __APPLE__
+    return std::make_shared<AsioClientReactor>();
+#else
     if (fw::net_backend() == NetBackend::Asio) {
         return std::make_shared<AsioClientReactor>();
     }
     return std::make_shared<ClientReactor>();
+#endif
 }
 
 } // namespace detail
