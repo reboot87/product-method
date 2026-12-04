@@ -168,7 +168,10 @@ inline bool connect_until(socket_t fd, const sockaddr* addr, socklen_t addr_len,
         // 单次等待不超过 200ms：保证取消请求的低延迟感知。
         const long ms = std::min<long>(remaining_ms(deadline), 200);
         const long usec = (ms % 1000) * 1000;
-        timeval tv{ms / 1000, usec};
+        // timeval::tv_usec 在 macOS 为 int、Linux 为 long；用 decltype
+        // 显式窄化，避免初始化列表的 -Wc++11-narrowing（Clang 视为 error）。
+        timeval tv{static_cast<decltype(tv.tv_sec)>(ms / 1000),
+                   static_cast<decltype(tv.tv_usec)>(usec)};
         const int ready = select(select_width, nullptr, &write_set, &error_set, &tv);
         if (ready == 0) continue;
         if (ready < 0) {

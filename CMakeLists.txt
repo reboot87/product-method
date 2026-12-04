@@ -21,6 +21,13 @@ if(NOT FW_NET_BACKEND STREQUAL "native" AND NOT FW_NET_BACKEND STREQUAL "asio")
     message(FATAL_ERROR "FW_NET_BACKEND 只能是 native 或 asio，当前: ${FW_NET_BACKEND}")
 endif()
 
+# windows.h 默认定义 min/max 宏，会在 std::min/std::max 处展开成 C2589
+# （'(' illegal token on right side of '::'）。asio.hpp/windows.h 常在
+# 头文件级 NOMINMAX 生效前就被包含，故在所有 target 之前全局关闭该宏。
+if(WIN32)
+    add_compile_definitions(NOMINMAX)
+endif()
+
 # ============ framework：可复用内核（产品无关） ============
 add_library(framework STATIC
     framework/src/framework/core/log.cpp
