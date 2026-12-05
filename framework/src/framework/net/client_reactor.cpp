@@ -15,13 +15,17 @@
 #include <mswsock.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#elif !defined(__APPLE__)
-// native POSIX 后端基于 epoll，仅 Linux 可用；macOS 走 asio 后端（kqueue）。
+#else
 #include <cerrno>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#ifdef __APPLE__
+// Darwin 无 epoll：用 kqueue 实现本文件所需的 epoll API 子集。
+#include "epoll_shim.hpp"
+#else
 #include <sys/epoll.h>
+#endif
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -626,10 +630,10 @@ struct ClientReactor::Impl {
 
 #endif // _WIN32
 
-#if !defined(_WIN32) && !defined(__APPLE__)
+#ifndef _WIN32
 
 // ============================================================================
-// POSIX 后端：epoll 水平触发反应器（仅 Linux；macOS 走 asio）
+// POSIX 后端：epoll 水平触发反应器（Darwin 上由 epoll_shim.hpp 映射到 kqueue）
 // ============================================================================
 
 namespace {
@@ -956,11 +960,10 @@ struct ClientReactor::Impl {
     }
 };
 
-#endif // !_WIN32 && !__APPLE__
+#endif // !_WIN32
 
-#if !defined(__APPLE__)
-// ClientReactor 的构造/析构/submit/stop 依赖平台 Impl；macOS 不使用 native
-// 后端，由工厂强制返回 AsioClientReactor，故不编译这些定义。
+#ifndef _WIN32
+// ClientReactor 的构造/析构/submit/stop 依赖平台 Impl（Darwin 上同样存在）。
 ClientReactor::ClientReactor()
     : wsa_(std::make_unique<WsaGuard>()),
       impl_(std::make_unique<Impl>()) {
@@ -978,7 +981,7 @@ void ClientReactor::submit(std::shared_ptr<ClientRequest> request) {
 }
 
 void ClientReactor::stop() { impl_->stop(); }
-#endif // !__APPLE__
+#endif // !_WIN32
 
 Result<std::string> submit_and_wait(const std::shared_ptr<IClientReactor>& reactor,
                                     std::shared_ptr<ClientRequest> request) {

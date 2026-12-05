@@ -20,13 +20,17 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
-#elif !defined(__APPLE__)
-// native POSIX 后端基于 epoll，仅 Linux 可用；macOS 走 asio 后端（kqueue）。
+#else
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#ifdef __APPLE__
+// Darwin 无 epoll：用 kqueue 实现本文件所需的 epoll API 子集。
+#include "epoll_shim.hpp"
+#else
 #include <sys/epoll.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -702,9 +706,9 @@ void ServerReactor::stop() {
     impl.pool->shutdown();
 }
 
-#elif !defined(__APPLE__)
+#else
 // ============================================================================
-// POSIX 后端：epoll 水平触发反应器（仅 Linux；macOS 走 asio）
+// POSIX 后端：epoll 水平触发反应器（Darwin 上由 epoll_shim.hpp 映射到 kqueue）
 // ============================================================================
 
 namespace {

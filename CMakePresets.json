@@ -45,8 +45,7 @@
       "binaryDir": "${sourceDir}/build/macos",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/toolchain/cmake/macos-clang.cmake",
-        "FW_NET_BACKEND": "asio"
+        "CMAKE_TOOLCHAIN_FILE": "${sourceDir}/toolchain/cmake/macos-clang.cmake"
       }
     },
     {
