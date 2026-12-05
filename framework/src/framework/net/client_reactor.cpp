@@ -962,8 +962,8 @@ struct ClientReactor::Impl {
 
 #endif // !_WIN32
 
-#ifndef _WIN32
-// ClientReactor 的构造/析构/submit/stop 依赖平台 Impl（Darwin 上同样存在）。
+// ClientReactor 的构造/析构/submit/stop 依赖平台 Impl；三个平台各有自己的
+// WsaGuard/Impl 定义（Windows IOCP / Linux epoll / Darwin kqueue shim），故无条件编译。
 ClientReactor::ClientReactor()
     : wsa_(std::make_unique<WsaGuard>()),
       impl_(std::make_unique<Impl>()) {
@@ -981,7 +981,6 @@ void ClientReactor::submit(std::shared_ptr<ClientRequest> request) {
 }
 
 void ClientReactor::stop() { impl_->stop(); }
-#endif // !_WIN32
 
 Result<std::string> submit_and_wait(const std::shared_ptr<IClientReactor>& reactor,
                                     std::shared_ptr<ClientRequest> request) {
