@@ -27,6 +27,9 @@ jobs:
       - name: Check architecture dependency direction
         run: bash tools/check_architecture.sh
 
+      - name: Check hardcoded game values
+        run: bash tools/check_hardcoded_numbers.sh
+
       - name: Install cppcheck (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y cppcheck
@@ -60,7 +63,7 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Test
-        run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure
+        run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j 1
 
       - name: Verify Linux dual backend defaults
         if: runner.os == 'Linux'
@@ -89,7 +92,7 @@ jobs:
         run: cmake --build build/mingw-ci
 
       - name: Test
-        run: ctest --test-dir build/mingw-ci --output-on-failure
+        run: ctest --test-dir build/mingw-ci --output-on-failure -j 1
 
   sanitizers:
     runs-on: ubuntu-24.04
@@ -110,7 +113,7 @@ jobs:
         run: cmake --build --preset dev
 
       - name: Test
-        run: bash tools/ctest_safe.sh --test-dir build/dev --output-on-failure
+        run: bash tools/ctest_safe.sh --test-dir build/dev --output-on-failure -j 1
 
   stability:
     runs-on: ubuntu-24.04

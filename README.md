@@ -142,12 +142,15 @@ shared      (Result / Error / Log / Config) ← 所有层可用
 include/app/          所有头文件，按层分目录
 src/                  实现文件，与 include 一一对应
 apps/                 组合根：cli_main.cpp / server_main.cpp
-tests/                零依赖测试框架 + 三层测试
+game/                 游戏领域层（domain 纯逻辑 / infrastructure 配置与存储）
+config/game/          游戏配置表（职业、技能、装备、成长、战斗、国战）
+tests/                零依赖测试框架 + 按用例组拆分的测试二进制
 templates/            新增实体/用例/控制器的填写模板
 config/               配置文件（环境变量可覆盖）
 docker/               多阶段构建 Dockerfile
 .github/workflows/    CI
-cmake/                编译警告、Sanitizer 配置
+cmake/                编译警告、Sanitizer 配置、稳健测试运行器
+third_party/vendor/   SDL2 / SQLite 锁定版本归档（SHA256 校验，构建时自动解包）
 ```
 
 ## 关键设计决策

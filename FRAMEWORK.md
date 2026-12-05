@@ -272,7 +272,9 @@ auto data = created.value()->get("/api/tasks");       // 与 HTTP 模式代码�
 - 编解码器独立测试：往返、分帧累积、非法输入拒绝。
 - **超时/取消行为测试**（4.5 节判定标准）：慢服务端 + 限时 → `Timeout`；慢服务端 + 取消 → 快速 `Cancelled`；缺省 `CallContext` 回归不变。
 - **并发模型测试**（2.7 节判定标准）：一批只连接不发送的空闲连接挂起期间，新请求必须立即被服务（`idle_connections_do_not_starve_workers`——旧模型下会饿死）；多路并发请求全部得到响应。
-- **网络后端双跑**：`ctest` 注册 `unit_tests` 与 `unit_tests_asio`（`--net-backend=asio`），同一套验收在 Native 与 Asio 下各跑一遍；另有 `test_net_backend.cpp` 专测后端切换、超时/取消语义一致性。
+- **网络后端双跑**：`ctest` 注册 `unit_transport_native/asio` 与 `unit_session_native/asio`（`--net-backend=asio`），同一套验收在 Native 与 Asio 下各跑一遍；另有 `test_net_backend.cpp` 专测后端切换、超时/取消语义一致性。
+- **测试按用例组拆分为独立二进制**（`tests/CMakeLists.txt`）：`unit_core`（框架内核 + 业务分层）、`unit_transport`（五传输 + 后端切换）、`unit_session`（长连接会话层）、`unit_concurrency`（WorkerPool + L1 并发回归）、`unit_game_domain`（游戏领域模型）、`unit_game_config`（配置表加载与引用完整性）、`unit_integration`（端到端集成）。拆分带来三项收益：① 故障隔离——任一组崩溃不影响其他组的结论，ctest 能精确定位失败组；② 可并行执行，各组是独立进程；③ 进程状态隔离——长驻 socket/线程资源不跨组累积，杜绝「第 N 组因前 N-1 组的资源残留而失败」的串扰。
+- **测试进程不得被环境因素误伤**：所有测试经 `cmake/run_tests.cmake` 包装执行。该包装器通过结果文件（`--result-file=`）区分两种失败：结果文件显示 `failed>0` 属**真实断言失败**，立即失败、绝不重试；进程被外部终止（无结果文件或 `failed=0`）则重试确认。**真实失败永不被掩盖**，CI 干净环境不会触发重试路径，信号与直接执行完全一致。
 - 传输测试是全框架测试金字塔（6.1 节）的 integration 层组成部分。
 
 ### 2.11 进程间 RPC（IPC）方法论
