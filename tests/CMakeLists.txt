@@ -6,6 +6,7 @@ add_executable(unit_tests
     test_integration.cpp
     test_transport.cpp
     test_net_backend.cpp
+    test_session.cpp
     test_concurrency_l1.cpp
 )
 target_link_libraries(unit_tests PRIVATE app_lib framework)

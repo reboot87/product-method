@@ -198,6 +198,38 @@ inline bool connect_until(socket_t fd, const sockaddr* addr, socklen_t addr_len,
     return false;
 }
 
+// 长连接会话用：按 host:port 同步建连，超时上界固定。
+// 失败时关闭句柄并返回 false，错误信息写入 error。
+inline socket_t connect_socket(const std::string& host, std::uint16_t port,
+                               std::string* error) {
+    const socket_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == kInvalidSocket) {
+        if (error) *error = "socket 创建失败 (errno=" + std::to_string(last_net_error()) + ")";
+        return kInvalidSocket;
+    }
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    if (inet_pton(AF_INET, host.c_str(), &addr.sin_addr) != 1) {
+        if (error) *error = "无法解析地址: " + host;
+        close_socket(fd);
+        return kInvalidSocket;
+    }
+    bool timed_out = false;
+    const bool ok = connect_until(fd, reinterpret_cast<const sockaddr*>(&addr),
+                                  sizeof(addr), deadline_after_ms(3000), timed_out,
+                                  [] { return false; });
+    if (!ok) {
+        if (error) {
+            *error = timed_out ? "连接超时: " + host + ":" + std::to_string(port)
+                               : "连接失败: " + host + ":" + std::to_string(port);
+        }
+        close_socket(fd);
+        return kInvalidSocket;
+    }
+    return fd;
+}
+
 // ============ 客户端 I/O：完成/就绪驱动（FRAMEWORK.md 2.7 并发模型标准） ============
 //   Windows：overlapped WSARecv/WSASend + 事件等待——数据到达内核主动
 //     完成并唤醒，deadline 到点 CancelIoEx 中止在途请求；

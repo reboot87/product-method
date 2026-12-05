@@ -1,0 +1,6 @@
+# Vendored third-party dependencies (production build)
+# Verify with: tools/verify_vendor.sh
+# Never edit hashes without updating the corresponding dependency version.
+dddafbf0705a8cbe1f97c69680886ce147ed4d38f1d04e03523681298e081b0f  packages/SDL2-devel-2.30.12-mingw.tar.gz
+1ca980f9964fb44cf94be235c9818fa1dc8e3f76b08096d751b2d689e5e37d02  packages/SDL2-devel-2.30.12-VC.zip
+65230414820d43a6d1445d1d98cfe57e8eb9f7ac0d6a96ad6932e0647cce51db  packages/sqlite-amalgamation-3450200.zip

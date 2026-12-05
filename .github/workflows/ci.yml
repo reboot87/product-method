@@ -21,6 +21,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify vendored dependencies (hash lock)
+        run: bash tools/verify_vendor.sh
+
+      - name: Check architecture dependency direction
+        run: bash tools/check_architecture.sh
+
+      - name: Install cppcheck (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cppcheck
+
+      - name: Static analysis gate
+        if: runner.os == 'Linux'
+        run: bash tools/check_static.sh
+
       - name: Install Ninja (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build

@@ -11,3 +11,6 @@ demo-verify/
 gdb2.txt
 __pycache__/
 *.pyc
+# vendor 依赖：归档包与哈希入库，解包产物本地生成不入库
+third_party/vendor/SDL2-2.30.12/
+third_party/vendor/sqlite-amalgamation-3450200/
