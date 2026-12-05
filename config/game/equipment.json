@@ -1,0 +1,44 @@
+{
+  "maxStar": 15,
+  "maxRefine": 10,
+  "refinePerMille": 50,
+  "starUpgrades": [
+    { "fromStar": 1,  "silverCost": 1000,   "materialCost": 1, "successPerMille": 1000 },
+    { "fromStar": 2,  "silverCost": 2000,   "materialCost": 2, "successPerMille": 1000 },
+    { "fromStar": 3,  "silverCost": 5000,   "materialCost": 3, "successPerMille": 950 },
+    { "fromStar": 4,  "silverCost": 10000,  "materialCost": 4, "successPerMille": 900 },
+    { "fromStar": 5,  "silverCost": 20000,  "materialCost": 6, "successPerMille": 850 },
+    { "fromStar": 6,  "silverCost": 40000,  "materialCost": 8, "successPerMille": 800 },
+    { "fromStar": 7,  "silverCost": 80000,  "materialCost": 10, "successPerMille": 750 },
+    { "fromStar": 8,  "silverCost": 150000, "materialCost": 12, "successPerMille": 700 },
+    { "fromStar": 9,  "silverCost": 300000, "materialCost": 15, "successPerMille": 650 },
+    { "fromStar": 10, "silverCost": 600000, "materialCost": 20, "successPerMille": 600 },
+    { "fromStar": 11, "silverCost": 1200000, "materialCost": 25, "successPerMille": 550 },
+    { "fromStar": 12, "silverCost": 2400000, "materialCost": 32, "successPerMille": 500 },
+    { "fromStar": 13, "silverCost": 4800000, "materialCost": 40, "successPerMille": 450 },
+    { "fromStar": 14, "silverCost": 9600000, "materialCost": 50, "successPerMille": 400 }
+  ],
+  "starMultipliers": [
+    { "star": 1,  "perMille": 1000 },
+    { "star": 2,  "perMille": 1100 },
+    { "star": 3,  "perMille": 1220 },
+    { "star": 4,  "perMille": 1350 },
+    { "star": 5,  "perMille": 1500 },
+    { "star": 6,  "perMille": 1670 },
+    { "star": 7,  "perMille": 1860 },
+    { "star": 8,  "perMille": 2080 },
+    { "star": 9,  "perMille": 2330 },
+    { "star": 10, "perMille": 2620 },
+    { "star": 11, "perMille": 2950 },
+    { "star": 12, "perMille": 3330 },
+    { "star": 13, "perMille": 3760 },
+    { "star": 14, "perMille": 4250 },
+    { "star": 15, "perMille": 4800 }
+  ],
+  "gemSlotsByStar": [
+    { "star": 1,  "slots": 0 },
+    { "star": 4,  "slots": 1 },
+    { "star": 8,  "slots": 2 },
+    { "star": 12, "slots": 3 }
+  ]
+}

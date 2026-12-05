@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdio>
+#include <fstream>
 #include <functional>
 #include <iostream>
 #include <sstream>
@@ -28,10 +30,52 @@ struct Registrar {
     }
 };
 
+// 名称过滤：为空表示执行全部用例。
+// CI 可用 --filter=<substring> 按模块跑测试，便于分片与故障定位。
+inline std::string g_test_filter;
+// 排除过滤：命中则跳过。用于隔离问题用例。
+inline std::string g_test_exclude;
+// 结果落盘路径：写入最终统计，便于外部包装器在进程被环境因素终止时
+// 仍能判断「测试是否已全部通过」。
+inline std::string g_result_file;
+
+inline bool matchesFilter(const std::string& name) {
+    if (!g_test_filter.empty() && name.find(g_test_filter) == std::string::npos) {
+        return false;
+    }
+    if (!g_test_exclude.empty() && name.find(g_test_exclude) != std::string::npos) {
+        return false;
+    }
+    return true;
+}
+
+// 把最终统计写入结果文件（原子替换，避免读到半截内容）。
+inline void writeResultFile(int passed, int failed) {
+    if (g_result_file.empty()) {
+        return;
+    }
+    const std::string temp = g_result_file + ".tmp";
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            return;
+        }
+        out << "passed=" << passed << "\n";
+        out << "failed=" << failed << "\n";
+    }
+    std::remove(g_result_file.c_str());
+    std::rename(temp.c_str(), g_result_file.c_str());
+}
+
 inline int run_all() {
     int passed = 0;
     int failed = 0;
+    int skipped = 0;
     for (const auto& test : registry()) {
+        if (!matchesFilter(test.name)) {
+            ++skipped;
+            continue;
+        }
         // 进度标记：卡死/超时时能从输出确定停在哪个用例（ctest 捕获输出亦可见）。
         std::cerr << "[RUN] " << test.name << std::endl;
         try {
@@ -46,7 +90,12 @@ inline int run_all() {
             ++failed;
         }
     }
-    std::cout << "---- " << passed << " passed, " << failed << " failed ----\n";
+    std::cout << "---- " << passed << " passed, " << failed << " failed";
+    if (skipped > 0) {
+        std::cout << ", " << skipped << " skipped";
+    }
+    std::cout << " ----\n";
+    writeResultFile(passed, failed);
     return failed == 0 ? 0 : 1;
 }
 

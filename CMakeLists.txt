@@ -78,6 +78,34 @@ else()
     target_link_libraries(framework PUBLIC Threads::Threads)
 endif()
 
+# ============ game_domain：游戏领域模型（纯逻辑，禁止任何 IO 依赖） ============
+# 依赖方向由 tools/check_architecture.sh 强制：不得包含 framework/net、SDL、IO 头。
+add_library(game_domain STATIC
+    game/domain/src/aoi.cpp
+    game/domain/src/attribute_set.cpp
+    game/domain/src/class_table.cpp
+    game/domain/src/combat.cpp
+    game/domain/src/enum_names.cpp
+    game/domain/src/equipment.cpp
+    game/domain/src/nation_war.cpp
+    game/domain/src/pathfinding.cpp
+    game/domain/src/progression.cpp
+    game/domain/src/quest.cpp
+    game/domain/src/skill.cpp
+)
+target_include_directories(game_domain PUBLIC game/domain/include)
+apply_project_warnings(game_domain)
+apply_sanitizers(game_domain)
+
+# ============ game_infrastructure：配置表加载与持久化实现（依赖 framework） ============
+add_library(game_infrastructure STATIC
+    game/infrastructure/src/config_loader.cpp
+)
+target_include_directories(game_infrastructure PUBLIC game/infrastructure/include)
+target_link_libraries(game_infrastructure PUBLIC game_domain framework)
+apply_project_warnings(game_infrastructure)
+apply_sanitizers(game_infrastructure)
+
 # ============ app_lib：示例业务（Task），依赖 framework ============
 add_library(app_lib STATIC
     src/domain/domain_service.cpp

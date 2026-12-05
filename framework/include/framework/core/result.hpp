@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ostream>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -30,6 +31,11 @@ struct Error {
 
 inline Error make_error(ErrorCode code, std::string message) {
     return Error{code, std::move(message)};
+}
+
+// 错误码的流式输出：便于日志与测试断言直接打印错误码。
+inline std::ostream& operator<<(std::ostream& out, ErrorCode code) {
+    return out << static_cast<int>(code);
 }
 
 // 显式错误返回，不依赖异常控制流程。

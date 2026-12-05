@@ -1,0 +1,119 @@
+{
+  "quests": [
+    {
+      "id": 1,
+      "name": "初入征途",
+      "type": "main",
+      "requiredLevel": 1,
+      "prerequisite": 0,
+      "autoTurnIn": true,
+      "objectives": [
+        { "kind": "kill_monster", "target": 1001, "required": 5 }
+      ],
+      "reward": {
+        "experience": 120,
+        "silver": 100,
+        "reputation": 5,
+        "items": [ [2001, 3] ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "山道伏击",
+      "type": "main",
+      "requiredLevel": 5,
+      "prerequisite": 1,
+      "autoTurnIn": true,
+      "objectives": [
+        { "kind": "kill_monster", "target": 1002, "required": 8 }
+      ],
+      "reward": {
+        "experience": 380,
+        "silver": 320,
+        "reputation": 12,
+        "items": [ [2001, 5], [2002, 1] ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "练级达人",
+      "type": "main",
+      "requiredLevel": 10,
+      "prerequisite": 2,
+      "autoTurnIn": false,
+      "objectives": [
+        { "kind": "reach_level", "target": 15, "required": 1 },
+        { "kind": "kill_monster", "target": 1003, "required": 20 }
+      ],
+      "reward": {
+        "experience": 1200,
+        "silver": 900,
+        "reputation": 30
+      }
+    },
+    {
+      "id": 101,
+      "name": "村口采集",
+      "type": "side",
+      "requiredLevel": 3,
+      "prerequisite": 0,
+      "autoTurnIn": true,
+      "objectives": [
+        { "kind": "collect_item", "target": 2001, "required": 10 }
+      ],
+      "reward": {
+        "experience": 90,
+        "silver": 150
+      }
+    },
+    {
+      "id": 102,
+      "name": "城镇补给",
+      "type": "daily",
+      "requiredLevel": 5,
+      "prerequisite": 0,
+      "autoTurnIn": true,
+      "objectives": [
+        { "kind": "talk_npc", "target": 3001, "required": 1 },
+        { "kind": "collect_item", "target": 2002, "required": 3 }
+      ],
+      "reward": {
+        "experience": 220,
+        "silver": 400,
+        "reputation": 5
+      }
+    },
+    {
+      "id": 103,
+      "name": "帮派筹备",
+      "type": "guild",
+      "requiredLevel": 12,
+      "prerequisite": 0,
+      "autoTurnIn": false,
+      "objectives": [
+        { "kind": "collect_item", "target": 2003, "required": 20 }
+      ],
+      "reward": {
+        "experience": 800,
+        "silver": 1200,
+        "reputation": 50
+      }
+    },
+    {
+      "id": 104,
+      "name": "限时挑战",
+      "type": "activity",
+      "requiredLevel": 15,
+      "prerequisite": 0,
+      "autoTurnIn": true,
+      "objectives": [
+        { "kind": "kill_monster", "target": 1004, "required": 30 }
+      ],
+      "reward": {
+        "experience": 1500,
+        "silver": 1000,
+        "reputation": 40
+      }
+    }
+  ]
+}

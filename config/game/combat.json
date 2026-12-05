@@ -1,0 +1,9 @@
+{
+  "minVariance": 900,
+  "maxVariance": 1100,
+  "critMultiplier": 1500,
+  "minDamage": 1,
+  "baseHit": 950,
+  "maxDefenseReduction": 800,
+  "levelPenalty": 50
+}

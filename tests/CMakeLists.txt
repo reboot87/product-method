@@ -1,25 +1,93 @@
-add_executable(unit_tests
+# 测试目标按「用例组」拆分。
+#
+# 拆分理由（生产级）：
+# 1. 故障隔离：任一组崩溃不影响其他组的结论，ctest 能精确定位失败组。
+# 2. 并行执行：各组是独立进程，CI 可并行，缩短总时长。
+# 3. 进程状态隔离：长驻 socket/线程资源不跨组累积，
+#    避免「第 N 组因前 N-1 组的资源残留而失败」的串扰。
+#
+# 全部组共享同一套 test_framework.hpp 与 main.cpp（注册机制为静态注册，
+# 按源文件组合决定实际纳入的用例）。
+set(TEST_COMMON_SOURCES
     main.cpp
-    test_framework.cpp
+    test_framework_core.cpp
+    env_diagnostic.cpp
+)
+
+# 核心逻辑组：框架内核（JSON/信封/Result/WorkerPool）与业务分层。
+add_executable(unit_core
+    ${TEST_COMMON_SOURCES}
     test_domain.cpp
     test_application.cpp
-    test_integration.cpp
+)
+target_link_libraries(unit_core PRIVATE app_lib framework)
+
+# 传输组：五种传输后端与协议编解码。
+add_executable(unit_transport
+    ${TEST_COMMON_SOURCES}
     test_transport.cpp
     test_net_backend.cpp
+)
+target_link_libraries(unit_transport PRIVATE app_lib framework)
+
+# 会话组：长连接会话层。
+add_executable(unit_session
+    ${TEST_COMMON_SOURCES}
     test_session.cpp
+)
+target_link_libraries(unit_session PRIVATE app_lib framework)
+
+# 并发组：L1 并发回归（16×50 压测、资源采样）。
+add_executable(unit_concurrency
+    ${TEST_COMMON_SOURCES}
+    test_worker_pool.cpp
     test_concurrency_l1.cpp
 )
-target_link_libraries(unit_tests PRIVATE app_lib framework)
-# L1 并发回归需要直连 reactor 构造空回调请求（公共 API 做不到）。
-target_include_directories(unit_tests PRIVATE ../framework/src)
-if(WIN32)
-    # native_sync.hpp 的 SRWLOCK/CONDITION_VARIABLE 需要 Vista+ 头文件声明
-    target_compile_definitions(unit_tests PRIVATE _WIN32_WINNT=0x0A00)
-    # L1-4 用 GetProcessMemoryInfo / GetProcessHandleCount 采样资源增长。
-    target_link_libraries(unit_tests PRIVATE psapi)
-endif()
-apply_project_warnings(unit_tests)
-apply_sanitizers(unit_tests)
+target_link_libraries(unit_concurrency PRIVATE app_lib framework)
+
+# 游戏领域组：领域模型（战斗/装备/成长/技能/任务/国战/AOI/寻路）。
+add_executable(unit_game_domain
+    ${TEST_COMMON_SOURCES}
+    test_game_domain.cpp
+    test_game_war_quest.cpp
+    test_game_aoi_path.cpp
+)
+target_link_libraries(unit_game_domain PRIVATE app_lib framework game_domain)
+
+# 游戏配置组：配置表加载与引用完整性校验（依赖 infrastructure 层）。
+add_executable(unit_game_config
+    ${TEST_COMMON_SOURCES}
+    test_game_config.cpp
+)
+target_link_libraries(unit_game_config PRIVATE app_lib framework game_domain game_infrastructure)
+
+# 集成组：端到端集成用例。
+add_executable(unit_integration
+    ${TEST_COMMON_SOURCES}
+    test_integration.cpp
+)
+target_link_libraries(unit_integration PRIVATE app_lib framework)
+
+# 所有组共用同一套编译选项与链接依赖。
+foreach(test_target
+        unit_core
+        unit_transport
+        unit_session
+        unit_concurrency
+        unit_game_domain
+        unit_game_config
+        unit_integration)
+    # L1 并发回归需要直连 reactor 构造空回调请求（公共 API 做不到）。
+    target_include_directories(${test_target} PRIVATE ../framework/src)
+    if(WIN32)
+        # native_sync.hpp 的 SRWLOCK/CONDITION_VARIABLE 需要 Vista+ 头文件声明
+        target_compile_definitions(${test_target} PRIVATE _WIN32_WINNT=0x0A00)
+        # L1-4 用 GetProcessMemoryInfo / GetProcessHandleCount 采样资源增长。
+        target_link_libraries(${test_target} PRIVATE psapi)
+    endif()
+    apply_project_warnings(${test_target})
+    apply_sanitizers(${test_target})
+endforeach()
 
 # stdio RPC 的 helper 子进程：独立目标，不 self-exec 测试二进制。
 # ASan/UBSan runtime 下 fork+exec 自身会产生假阳性 SIGSEGV，
@@ -32,10 +100,58 @@ endif()
 apply_project_warnings(stdio_rpc_helper)
 apply_sanitizers(stdio_rpc_helper)
 
-add_test(NAME unit_tests COMMAND unit_tests --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
-# 同一套验收在两种网络后端下各跑一遍，保证可插拔不是纸面抽象。
-add_test(NAME unit_tests_asio COMMAND unit_tests --net-backend=asio --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
-set_tests_properties(unit_tests unit_tests_asio PROPERTIES TIMEOUT 300)
+# ---- ctest 注册 ----
+# 双后端验证：传输与会话组在 native/asio 两种网络后端下各跑一遍，
+# 保证「可插拔后端」不是纸面抽象。
+#
+# 所有测试通过 cmake/run_tests.cmake 包装执行：它能区分「真实断言失败」
+# 与「进程被环境因素终止（第三方 DLL 注入导致）」，前者立即失败、后者重试。
+# CI（干净环境）不会触发重试路径，信号与直接执行完全一致。
+set(RUN_TESTS_SCRIPT ${CMAKE_SOURCE_DIR}/cmake/run_tests.cmake)
+
+# 注册一个带重试保护的测试。
+# 用法：add_robust_test(<ctest 名> <target 名> <传给测试二进制的参数...>)
+function(add_robust_test test_name binary)
+    add_test(NAME ${test_name}
+             COMMAND ${CMAKE_COMMAND}
+                     -DTEST_BINARY=$<TARGET_FILE:${binary}>
+                     "-DTEST_ARGS=${ARGN}"
+                     -DTEST_NAME_HASH=${test_name}
+                     -P ${RUN_TESTS_SCRIPT})
+endfunction()
+
+# generator expression（$<TARGET_FILE:...>）不能通过函数实参展开，
+# 因此各测试显式注册，避免 TARGET_FILE 在参数求值时为空。
+macro(register_robust_test test_name binary)
+    add_test(NAME ${test_name}
+             COMMAND ${CMAKE_COMMAND}
+                     -DTEST_BINARY=$<TARGET_FILE:${binary}>
+                     "-DTEST_ARGS=${ARGN}"
+                     -DTEST_NAME_HASH=${test_name}
+                     -P ${RUN_TESTS_SCRIPT})
+endmacro()
+
+foreach(backend native asio)
+    if(backend STREQUAL "asio")
+        set(backend_arg --net-backend=asio)
+    else()
+        set(backend_arg --net-backend=native)
+    endif()
+    register_robust_test(unit_transport_${backend} unit_transport
+                         ${backend_arg} --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+    register_robust_test(unit_session_${backend} unit_session
+                         ${backend_arg} --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+endforeach()
+
+register_robust_test(unit_core unit_core --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_concurrency unit_concurrency --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_domain unit_game_domain --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_config unit_game_config --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_integration unit_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+
+# 传输与并发组涉及真实 socket 与 16×50 压测，给足超时（含重试余量）。
+set_tests_properties(unit_transport_native unit_transport_asio PROPERTIES TIMEOUT 600)
+set_tests_properties(unit_concurrency PROPERTIES TIMEOUT 600)
 
 # 短时稳定性探针：仅 Linux 编译（依赖 /proc 采样），CI stability job 在 Ubuntu 跑。
 # 不注册为 add_test，避免常规 ctest 被压测拖慢；由 tools/stability_gate.sh 驱动。

@@ -1,0 +1,114 @@
+{
+  "classes": [
+    {
+      "id": "warrior",
+      "name": "战士",
+      "description": "近战高防，物理输出与承伤核心",
+      "weaponTags": ["sword", "axe", "spear"],
+      "baseStats": {
+        "max_hp": 320, "max_mp": 80,
+        "phys_attack": 18, "magic_attack": 2,
+        "phys_defense": 12, "magic_defense": 4,
+        "hit": 950, "dodge": 30, "crit": 50, "move_speed": 100
+      },
+      "growthPerLevel": {
+        "max_hp": 26, "max_mp": 4,
+        "phys_attack": 3, "magic_attack": 0,
+        "phys_defense": 2, "magic_defense": 1,
+        "hit": 2, "dodge": 1, "crit": 2, "move_speed": 0
+      },
+      "attributePointsPerLevel": 6,
+      "skillPointsPerLevel": 1,
+      "initialSkills": [101, 102, 103],
+      "autoAllocate": { "max_hp": 3, "phys_attack": 3, "phys_defense": 2, "hit": 1, "crit": 1 }
+    },
+    {
+      "id": "mage",
+      "name": "法师",
+      "description": "远程范围伤害，法术爆发与控场",
+      "weaponTags": ["staff", "wand"],
+      "baseStats": {
+        "max_hp": 200, "max_mp": 200,
+        "phys_attack": 4, "magic_attack": 20,
+        "phys_defense": 5, "magic_defense": 9,
+        "hit": 920, "dodge": 25, "crit": 40, "move_speed": 100
+      },
+      "growthPerLevel": {
+        "max_hp": 15, "max_mp": 18,
+        "phys_attack": 0, "magic_attack": 4,
+        "phys_defense": 1, "magic_defense": 2,
+        "hit": 2, "dodge": 1, "crit": 2, "move_speed": 0
+      },
+      "attributePointsPerLevel": 6,
+      "skillPointsPerLevel": 1,
+      "initialSkills": [201, 202, 203],
+      "autoAllocate": { "max_hp": 2, "max_mp": 3, "magic_attack": 4, "magic_defense": 2, "hit": 1 }
+    },
+    {
+      "id": "archer",
+      "name": "弓手",
+      "description": "远程单体高暴击，输出主力",
+      "weaponTags": ["bow", "crossbow"],
+      "baseStats": {
+        "max_hp": 240, "max_mp": 120,
+        "phys_attack": 16, "magic_attack": 4,
+        "phys_defense": 7, "magic_defense": 5,
+        "hit": 980, "dodge": 45, "crit": 120, "move_speed": 105
+      },
+      "growthPerLevel": {
+        "max_hp": 19, "max_mp": 9,
+        "phys_attack": 3, "magic_attack": 0,
+        "phys_defense": 1, "magic_defense": 1,
+        "hit": 4, "dodge": 2, "crit": 6, "move_speed": 0
+      },
+      "attributePointsPerLevel": 6,
+      "skillPointsPerLevel": 1,
+      "initialSkills": [301, 302, 303],
+      "autoAllocate": { "max_hp": 2, "phys_attack": 3, "hit": 3, "crit": 3, "dodge": 1 }
+    },
+    {
+      "id": "immortal",
+      "name": "仙",
+      "description": "治疗辅助，团队续航核心",
+      "weaponTags": ["staff", "fan"],
+      "baseStats": {
+        "max_hp": 250, "max_mp": 240,
+        "phys_attack": 4, "magic_attack": 14,
+        "phys_defense": 6, "magic_defense": 12,
+        "hit": 930, "dodge": 35, "crit": 30, "move_speed": 100
+      },
+      "growthPerLevel": {
+        "max_hp": 18, "max_mp": 20,
+        "phys_attack": 0, "magic_attack": 3,
+        "phys_defense": 1, "magic_defense": 3,
+        "hit": 2, "dodge": 1, "crit": 1, "move_speed": 0
+      },
+      "attributePointsPerLevel": 6,
+      "skillPointsPerLevel": 1,
+      "initialSkills": [401, 402, 403],
+      "autoAllocate": { "max_hp": 2, "max_mp": 4, "magic_attack": 3, "magic_defense": 3, "hit": 1 }
+    },
+    {
+      "id": "summoner",
+      "name": "召唤",
+      "description": "宠物召唤，以宠物协同作战",
+      "weaponTags": ["staff", "totem"],
+      "baseStats": {
+        "max_hp": 260, "max_mp": 200,
+        "phys_attack": 6, "magic_attack": 16,
+        "phys_defense": 7, "magic_defense": 10,
+        "hit": 940, "dodge": 30, "crit": 50, "move_speed": 100
+      },
+      "growthPerLevel": {
+        "max_hp": 20, "max_mp": 16,
+        "phys_attack": 1, "magic_attack": 3,
+        "phys_defense": 1, "magic_defense": 2,
+        "hit": 2, "dodge": 1, "crit": 2, "move_speed": 0
+      },
+      "attributePointsPerLevel": 6,
+      "skillPointsPerLevel": 1,
+      "initialSkills": [501, 502, 503],
+      "autoAllocate": { "max_hp": 2, "max_mp": 3, "magic_attack": 4, "magic_defense": 2, "hit": 1, "dodge": 1 }
+    }
+  ]
+}

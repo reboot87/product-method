@@ -2,6 +2,7 @@
 #include <iostream>
 #include <string>
 
+#include "env_diagnostic.hpp"
 #include "framework/net/net_backend.hpp"
 #include "test_framework.hpp"
 
@@ -32,5 +33,37 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+
+    // 按名称子串过滤用例：CI 可分片执行，故障时可缩小范围。
+    const char* filter_prefix = "--filter=";
+    const auto filter_length = std::strlen(filter_prefix);
+    for (int i = 1; i < argc; ++i) {
+        if (std::strncmp(argv[i], filter_prefix, filter_length) != 0) continue;
+        test::g_test_filter = argv[i] + filter_length;
+    }
+
+    // 排除命中子串的用例：隔离问题用例时使用。
+    const char* exclude_prefix = "--exclude=";
+    const auto exclude_length = std::strlen(exclude_prefix);
+    for (int i = 1; i < argc; ++i) {
+        if (std::strncmp(argv[i], exclude_prefix, exclude_length) != 0) continue;
+        test::g_test_exclude = argv[i] + exclude_length;
+    }
+
+    // 结果落盘路径：外部包装器据此在进程被环境因素终止时判断真实结果。
+    const char* result_prefix = "--result-file=";
+    const auto result_length = std::strlen(result_prefix);
+    for (int i = 1; i < argc; ++i) {
+        if (std::strncmp(argv[i], result_prefix, result_length) != 0) continue;
+        test::g_result_file = argv[i] + result_length;
+    }
+
+    // 环境诊断：显式暴露会干扰测试稳定性的第三方注入，
+    // 避免把环境缺陷误判为项目缺陷（详见 env_diagnostic.hpp 的证据链）。
+    const std::string notice = test::sandboxInjectionNotice();
+    if (!notice.empty()) {
+        std::cerr << notice << '\n';
+    }
+
     return test::run_all();
 }

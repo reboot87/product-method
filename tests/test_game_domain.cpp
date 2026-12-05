@@ -1,0 +1,679 @@
+#include "game/domain/attribute_set.hpp"
+#include "game/domain/class_table.hpp"
+#include "game/domain/combat.hpp"
+#include "game/domain/enum_names.hpp"
+#include "game/domain/equipment.hpp"
+#include "game/domain/nation_war.hpp"
+#include "game/domain/progression.hpp"
+#include "game/domain/quest.hpp"
+#include "game/domain/rng.hpp"
+#include "game/domain/skill.hpp"
+
+#include "test_framework.hpp"
+
+using namespace game::domain;
+
+// ============ 随机源 ============
+
+TEST(rng_is_deterministic_for_same_seed) {
+    DeterministicRng a(12345);
+    DeterministicRng b(12345);
+    for (int i = 0; i < 100; ++i) {
+        ASSERT_EQ(a.next_u64(), b.next_u64());
+    }
+}
+
+TEST(rng_range_inclusive_respects_bounds) {
+    DeterministicRng rng(999);
+    for (int i = 0; i < 500; ++i) {
+        const int value = rng.range_inclusive(10, 20);
+        ASSERT_TRUE(value >= 10 && value <= 20);
+    }
+}
+
+TEST(rng_range_handles_degenerate_interval) {
+    DeterministicRng rng(1);
+    ASSERT_EQ(rng.range_inclusive(5, 5), 5);
+    ASSERT_EQ(rng.range_inclusive(5, 3), 5);
+}
+
+TEST(rng_chance_boundaries_are_exact) {
+    DeterministicRng rng(42);
+    // 千分比 0 永不命中，1000 必然命中。
+    for (int i = 0; i < 100; ++i) {
+        ASSERT_TRUE(!rng.chance(0));
+        ASSERT_TRUE(rng.chance(1000));
+    }
+}
+
+// ============ 属性系统 ============
+
+TEST(attribute_set_adds_element_wise) {
+    AttributeSet a;
+    a.set(StatType::MaxHp, 100);
+    a.set(StatType::Crit, 50);
+    AttributeSet b;
+    b.set(StatType::MaxHp, 30);
+    b.set(StatType::Hit, 20);
+
+    a += b;
+    ASSERT_EQ(a.get(StatType::MaxHp), 130);
+    ASSERT_EQ(a.get(StatType::Crit), 50);
+    ASSERT_EQ(a.get(StatType::Hit), 20);
+}
+
+TEST(attribute_set_scaled_clamps_negative_to_zero) {
+    AttributeSet a;
+    a.set(StatType::PhysDefense, 100);
+    a.set(StatType::PhysAttack, 50);
+
+    const AttributeSet scaled = a.scaled(500); // 50%
+    ASSERT_EQ(scaled.get(StatType::PhysDefense), 50);
+    ASSERT_EQ(scaled.get(StatType::PhysAttack), 25);
+
+    const AttributeSet negative = a.scaled(-100);
+    ASSERT_EQ(negative.get(StatType::PhysDefense), 0);
+    ASSERT_EQ(negative.get(StatType::PhysAttack), 0);
+}
+
+TEST(attribute_set_power_is_weighted_sum) {
+    AttributeSet a;
+    a.set(StatType::MaxHp, 100);
+    a.set(StatType::PhysAttack, 10);
+
+    const int weights[kStatCount] = {1, 0, 2, 0, 0, 0, 0, 0, 0, 0};
+    ASSERT_EQ(AttributeSet::computePower(a, weights), 120);
+}
+
+// ============ 职业表 ============
+
+TEST(class_table_scales_attributes_by_level) {
+    ClassTable table;
+    ClassConfig config;
+    config.id = ClassId::Warrior;
+    config.name = "战士";
+    config.baseStats.set(StatType::MaxHp, 100);
+    config.growthPerLevel.set(StatType::MaxHp, 10);
+    table.add(config);
+
+    const AttributeSet level1 = table.attributesAt(ClassId::Warrior, 1);
+    ASSERT_EQ(level1.get(StatType::MaxHp), 100);
+
+    const AttributeSet level5 = table.attributesAt(ClassId::Warrior, 5);
+    ASSERT_EQ(level5.get(StatType::MaxHp), 140); // 100 + 10*4
+
+    // 非法等级按 1 级处理，不越界。
+    const AttributeSet level0 = table.attributesAt(ClassId::Warrior, 0);
+    ASSERT_EQ(level0.get(StatType::MaxHp), 100);
+}
+
+TEST(class_table_returns_empty_for_unknown_class) {
+    ClassTable table;
+    const AttributeSet attributes = table.attributesAt(ClassId::Mage, 10);
+    ASSERT_EQ(attributes.get(StatType::MaxHp), 0);
+}
+
+TEST(class_table_add_overwrites_same_id) {
+    ClassTable table;
+    ClassConfig config;
+    config.id = ClassId::Mage;
+    config.name = "法师";
+    table.add(config);
+
+    ClassConfig updated;
+    updated.id = ClassId::Mage;
+    updated.name = "法师改";
+    table.add(updated);
+
+    ASSERT_EQ(table.size(), std::size_t(1));
+    ASSERT_EQ(table.find(ClassId::Mage)->name, std::string("法师改"));
+}
+
+// ============ 战斗 ============
+
+namespace {
+
+Combatant makeCombatant(EntityId id, int level, int physAttack, int physDefense, int hit, int dodge, int crit) {
+    Combatant combatant;
+    combatant.id = id;
+    combatant.level = level;
+    combatant.attributes.set(StatType::PhysAttack, physAttack);
+    combatant.attributes.set(StatType::PhysDefense, physDefense);
+    combatant.attributes.set(StatType::Hit, hit);
+    combatant.attributes.set(StatType::Dodge, dodge);
+    combatant.attributes.set(StatType::Crit, crit);
+    combatant.attributes.set(StatType::MaxHp, 1000);
+    return combatant;
+}
+
+CombatRules defaultRules() {
+    CombatRules rules;
+    rules.minVariance = 900;
+    rules.maxVariance = 1100;
+    rules.critMultiplier = 1500;
+    rules.minDamage = 1;
+    rules.baseHit = 1000; // 测试中禁用闪避干扰
+    rules.maxDefenseReduction = 800;
+    rules.levelPenalty = 50;
+    return rules;
+}
+
+} // namespace
+
+TEST(combat_damage_follows_attack_minus_defense_formula) {
+    const CombatRules rules = defaultRules();
+    const Combatant attacker = makeCombatant(1, 1, 100, 0, 0, 0, 0);
+    const Combatant defender = makeCombatant(2, 1, 0, 40, 0, 0, 0);
+
+    DeterministicRng rng(1);
+    const DamageResult result = resolveDamage(attacker, defender, 1000, 1000, rules, rng);
+
+    // 需求公式：(攻击 - 防御) = 100 - 40 = 60；系数 1000 即 100%。
+    // 防御削减上限 80% 基于攻击力（=80），40 点防御未触顶。
+    ASSERT_EQ(result.rawBeforeVariance, 60);
+    // 浮动区间 [900,1100]，结果落在该区间内。
+    ASSERT_TRUE(result.amount >= 60 * 900 / 1000);
+    ASSERT_TRUE(result.amount <= 60 * 1100 / 1000);
+    ASSERT_TRUE(!result.dodged);
+}
+
+TEST(combat_dodge_uses_hit_versus_dodge) {
+    CombatRules rules = defaultRules();
+    rules.baseHit = 900;
+
+    // 目标闪避 100 点 → 命中率 800‰。
+    const Combatant attacker = makeCombatant(1, 1, 100, 0, 0, 0, 0);
+    const Combatant defender = makeCombatant(2, 1, 0, 0, 0, 100, 0);
+
+    int dodged = 0;
+    const int rounds = 1000;
+    DeterministicRng rng(7);
+    for (int i = 0; i < rounds; ++i) {
+        if (resolveDamage(attacker, defender, 1000, 1000, rules, rng).dodged) {
+            ++dodged;
+        }
+    }
+    // 期望 200 次闪避（20%），容忍统计波动。
+    ASSERT_TRUE(dodged > 120 && dodged < 280);
+}
+
+TEST(combat_crit_is_independent_multiplier) {
+    CombatRules rules = defaultRules();
+    const Combatant attacker = makeCombatant(1, 1, 100, 0, 0, 0, 500); // 50% 暴击
+    const Combatant defender = makeCombatant(2, 1, 0, 0, 0, 0, 0);
+
+    int crits = 0;
+    const int rounds = 1000;
+    DeterministicRng rng(11);
+    for (int i = 0; i < rounds; ++i) {
+        if (resolveDamage(attacker, defender, 1000, 1000, rules, rng).crit) {
+            ++crits;
+        }
+    }
+    ASSERT_TRUE(crits > 400 && crits < 600);
+}
+
+TEST(combat_defense_cannot_reduce_damage_below_minimum) {
+    CombatRules rules = defaultRules();
+    // 超高防御：削减上限 80%，至少留下 20% 伤害。
+    const Combatant attacker = makeCombatant(1, 1, 100, 0, 0, 0, 0);
+    const Combatant defender = makeCombatant(2, 1, 0, 10000, 0, 0, 0);
+
+    DeterministicRng rng(3);
+    const DamageResult result = resolveDamage(attacker, defender, 1000, 1000, rules, rng);
+    ASSERT_EQ(result.rawBeforeVariance, 20);
+    ASSERT_TRUE(result.amount >= 1);
+}
+
+TEST(combat_reports_kill_when_damage_exceeds_current_hp) {
+    const CombatRules rules = defaultRules();
+    const Combatant attacker = makeCombatant(1, 1, 500, 0, 0, 0, 0);
+    const Combatant defender = makeCombatant(2, 1, 0, 0, 0, 0, 0);
+
+    DeterministicRng rng(5);
+    const DamageResult result = resolveDamage(attacker, defender, 1000, 10, rules, rng);
+    ASSERT_TRUE(result.killed);
+}
+
+TEST(combat_level_difference_applies_penalty) {
+    CombatRules rules = defaultRules();
+    rules.levelPenalty = 50; // 每级 5%
+    const Combatant attacker = makeCombatant(1, 10, 100, 0, 0, 0, 0);
+    const Combatant defender = makeCombatant(2, 5, 0, 0, 0, 0, 0);
+
+    DeterministicRng rng(13);
+    const DamageResult result = resolveDamage(attacker, defender, 1000, 1000, rules, rng);
+    // 5 级差 → 125% 系数：100 * 1250 / 1000 = 125
+    ASSERT_EQ(result.rawBeforeVariance, 125);
+}
+
+TEST(combat_area_damage_returns_result_per_target) {
+    const CombatRules rules = defaultRules();
+    const Combatant attacker = makeCombatant(1, 1, 100, 0, 0, 0, 0);
+    std::vector<Combatant> targets{
+        makeCombatant(2, 1, 0, 0, 0, 0, 0),
+        makeCombatant(3, 1, 0, 0, 0, 0, 0),
+        makeCombatant(4, 1, 0, 0, 0, 0, 0),
+    };
+    const std::vector<int> hps{100, 200, 300};
+
+    DeterministicRng rng(17);
+    const auto results = resolveAreaDamage(attacker, targets, hps, 1000, rules, rng);
+    ASSERT_EQ(results.size(), std::size_t(3));
+    for (const auto& result : results) {
+        ASSERT_TRUE(result.amount > 0);
+    }
+}
+
+TEST(combat_heal_never_exceeds_target_max_hp) {
+    Combatant healer;
+    healer.attributes.set(StatType::MagicAttack, 1000);
+    Combatant target;
+    target.attributes.set(StatType::MaxHp, 500);
+
+    ASSERT_EQ(resolveHeal(healer, target, 1000), 500);
+}
+
+// ============ 成长系统 ============
+
+TEST(progression_levels_up_when_exp_exceeds_threshold) {
+    ProgressionRules rules;
+    rules.curve.expToNext = {100, 200, 300};
+    rules.curve.maxLevel = 4;
+    rules.attributePointsPerLevel = 5;
+    rules.skillPointsPerLevel = 1;
+
+    int level = 1;
+    int exp = 0;
+    int attrPoints = 0;
+    int skillPoints = 0;
+    const LevelUpResult result = addExperience(1, 0, 350, rules, level, exp, attrPoints, skillPoints);
+
+    ASSERT_EQ(result.fromLevel, 1);
+    ASSERT_EQ(result.toLevel, 3);
+    ASSERT_EQ(result.levelsGained, 2);
+    ASSERT_EQ(exp, 50);       // 350 - 100 - 200 = 50
+    ASSERT_EQ(attrPoints, 10); // 2 级 × 5 点
+    ASSERT_EQ(skillPoints, 2);
+}
+
+TEST(progression_caps_at_max_level) {
+    ProgressionRules rules;
+    rules.curve.expToNext = {100, 200};
+    rules.curve.maxLevel = 2;
+
+    int level = 1;
+    int exp = 0;
+    int attrPoints = 0;
+    int skillPoints = 0;
+    addExperience(1, 0, 99999, rules, level, exp, attrPoints, skillPoints);
+
+    ASSERT_EQ(level, 2);
+    ASSERT_EQ(exp, 0); // 满级后经验清零，不累积
+}
+
+TEST(progression_ignores_negative_exp_gain) {
+    ProgressionRules rules;
+    rules.curve.expToNext = {100};
+    rules.curve.maxLevel = 2;
+
+    int level = 1;
+    int exp = 0;
+    int attrPoints = 0;
+    int skillPoints = 0;
+    addExperience(1, 0, -50, rules, level, exp, attrPoints, skillPoints);
+    ASSERT_EQ(level, 1);
+    ASSERT_EQ(exp, 0);
+}
+
+TEST(progression_allocates_attribute_points) {
+    AttributeSet attributes;
+    const int used = allocateAttributePoints(attributes, StatType::PhysAttack, 7, 10);
+    ASSERT_EQ(used, 7);
+    ASSERT_EQ(attributes.get(StatType::PhysAttack), 7);
+}
+
+TEST(progression_allocation_is_bounded_by_remaining_points) {
+    AttributeSet attributes;
+    const int used = allocateAttributePoints(attributes, StatType::MaxHp, 10, 3);
+    ASSERT_EQ(used, 3);
+    ASSERT_EQ(attributes.get(StatType::MaxHp), 3);
+}
+
+TEST(progression_auto_allocate_distributes_all_points) {
+    AttributeSet attributes;
+    const std::vector<std::pair<StatType, int>> weights{
+        {StatType::MaxHp, 3}, {StatType::PhysAttack, 3}, {StatType::Hit, 1}};
+    const std::string detail = autoAllocate(attributes, 7, weights);
+
+    const int total = attributes.get(StatType::MaxHp) + attributes.get(StatType::PhysAttack) +
+                      attributes.get(StatType::Hit);
+    ASSERT_EQ(total, 7); // 点数不浪费
+    ASSERT_TRUE(!detail.empty());
+}
+
+TEST(progression_auto_allocate_handles_zero_points) {
+    AttributeSet attributes;
+    const std::vector<std::pair<StatType, int>> weights{{StatType::MaxHp, 1}};
+    ASSERT_TRUE(autoAllocate(attributes, 0, weights).empty());
+    ASSERT_EQ(attributes.get(StatType::MaxHp), 0);
+}
+
+// ============ 技能树 ============
+
+namespace {
+
+SkillTable buildSkillTable() {
+    SkillTable table;
+    SkillConfig base;
+    base.id = 1;
+    base.name = "基础攻击";
+    base.ownerClass = ClassId::Warrior;
+    base.maxRank = 3;
+    base.rankCosts = {1, 2, 3};
+    table.add(base);
+
+    SkillConfig advanced;
+    advanced.id = 2;
+    advanced.name = "进阶技能";
+    advanced.ownerClass = ClassId::Warrior;
+    advanced.maxRank = 2;
+    advanced.rankCosts = {4, 5};
+    advanced.prerequisites = {1};
+    table.add(advanced);
+
+    SkillConfig passive;
+    passive.id = 3;
+    passive.name = "被动";
+    passive.ownerClass = ClassId::Warrior;
+    passive.kind = SkillKind::Passive;
+    passive.maxRank = 2;
+    passive.rankCosts = {1, 2};
+    passive.passiveBonus.set(StatType::PhysDefense, 5);
+    table.add(passive);
+    return table;
+}
+
+} // namespace
+
+TEST(skill_table_validates_prerequisites_exist) {
+    SkillTable table;
+    SkillConfig config;
+    config.id = 10;
+    config.name = "孤立技能";
+    config.ownerClass = ClassId::Mage;
+    config.maxRank = 1;
+    config.rankCosts = {1};
+    config.prerequisites = {999};
+    table.add(config);
+
+    std::string error;
+    ASSERT_TRUE(!table.validate(&error));
+    ASSERT_TRUE(!error.empty());
+}
+
+TEST(skill_table_rejects_rankcost_count_mismatch) {
+    SkillTable table;
+    SkillConfig config;
+    config.id = 11;
+    config.name = "配置错位";
+    config.ownerClass = ClassId::Mage;
+    config.maxRank = 5;
+    config.rankCosts = {1, 2};
+    table.add(config);
+
+    std::string error;
+    ASSERT_TRUE(!table.validate(&error));
+}
+
+TEST(skill_tree_requires_prerequisite_before_learning) {
+    const SkillTable table = buildSkillTable();
+    SkillTree tree;
+    std::string reason;
+
+    ASSERT_TRUE(!tree.canLearn(table, nullptr, 2, 100, &reason));
+    ASSERT_EQ(reason, std::string("缺少前置技能 1"));
+
+    ASSERT_TRUE(tree.canLearn(table, nullptr, 1, 100, &reason));
+}
+
+TEST(skill_tree_rejects_learning_without_skill_points) {
+    const SkillTable table = buildSkillTable();
+    SkillTree tree;
+    std::string reason;
+    ASSERT_TRUE(!tree.canLearn(table, nullptr, 1, 0, &reason));
+    ASSERT_EQ(reason, std::string("技能点不足"));
+}
+
+TEST(skill_tree_rejects_learning_beyond_max_rank) {
+    const SkillTable table = buildSkillTable();
+    SkillTree tree;
+    tree.learn(table, 1);
+    tree.learn(table, 1);
+    tree.learn(table, 1); // 已达 maxRank=3
+
+    LearnedSkill existing{1, 3};
+    std::string reason;
+    ASSERT_TRUE(!tree.canLearn(table, &existing, 1, 100, &reason));
+    ASSERT_EQ(reason, std::string("技能已满级"));
+}
+
+TEST(skill_tree_learning_increments_rank_and_reports_cost) {
+    const SkillTable table = buildSkillTable();
+    SkillTree tree;
+    ASSERT_EQ(tree.learn(table, 1), 1);
+    ASSERT_EQ(tree.rankOf(1), 1);
+    ASSERT_EQ(tree.learn(table, 1), 2);
+    ASSERT_EQ(tree.rankOf(1), 2);
+}
+
+TEST(skill_tree_prerequisite_satisfied_after_learning) {
+    const SkillTable table = buildSkillTable();
+    SkillTree tree;
+    tree.learn(table, 1);
+    std::string reason;
+    ASSERT_TRUE(tree.canLearn(table, nullptr, 2, 100, &reason));
+}
+
+TEST(skill_tree_passive_bonus_accumulates_by_rank) {
+    const SkillTable table = buildSkillTable();
+    SkillTree tree;
+    tree.learn(table, 3);
+    tree.learn(table, 3);
+
+    const AttributeSet bonus = tree.passiveBonus(table);
+    ASSERT_EQ(bonus.get(StatType::PhysDefense), 10); // 2 级 × 5
+}
+
+// ============ 装备系统 ============
+
+namespace {
+
+EquipmentRules buildEquipmentRules() {
+    EquipmentRules rules;
+    rules.maxStar = 15;
+    rules.maxRefine = 10;
+    rules.refinePerMille = 50;
+    rules.starUpgrades.push_back({1, 1000, 1, 1000}); // 1→2 必定成功
+    rules.starUpgrades.push_back({2, 2000, 2, 500});  // 2→3 半数成功
+    rules.starMultipliers.push_back({1, 1000});
+    rules.starMultipliers.push_back({2, 1100});
+    rules.starMultipliers.push_back({3, 1300});
+    rules.gemSlotsByStar.emplace_back(1, 0);
+    rules.gemSlotsByStar.emplace_back(4, 2);
+    return rules;
+}
+
+EquipmentTemplate buildSwordTemplate() {
+    EquipmentTemplate weaponTemplate;
+    weaponTemplate.id = 1001;
+    weaponTemplate.name = "青铜剑";
+    weaponTemplate.slot = EquipmentSlot::Weapon;
+    weaponTemplate.quality = Quality::White;
+    weaponTemplate.requiredLevel = 10;
+    weaponTemplate.baseStats.set(StatType::PhysAttack, 20);
+    weaponTemplate.baseStats.set(StatType::Hit, 30);
+    weaponTemplate.affixCount = 1;
+    AffixPool pool;
+    pool.stat = StatType::Crit;
+    pool.minValue = 10;
+    pool.maxValue = 50;
+    pool.weight = 100;
+    weaponTemplate.affixPool.push_back(pool);
+    return weaponTemplate;
+}
+
+} // namespace
+
+TEST(equipment_upgrade_star_succeeds_and_multiplies_stats) {
+    const EquipmentRules rules = buildEquipmentRules();
+    const EquipmentTemplate templateDef = buildSwordTemplate();
+    DeterministicRng rng(1);
+
+    EquipmentInstance instance = rollEquipment(templateDef, 1, rules, rng);
+    ASSERT_EQ(instance.star, 1);
+
+    int silver = 0;
+    int material = 0;
+    ASSERT_TRUE(upgradeStar(instance, rules, silver, material, rng));
+    ASSERT_EQ(instance.star, 2);
+    ASSERT_EQ(silver, 1000);
+    ASSERT_EQ(material, 1);
+
+    const AttributeSet stats = equipmentStats(instance, templateDef, rules);
+    // 2 星：20 * 1100 / 1000 = 22
+    ASSERT_EQ(stats.get(StatType::PhysAttack), 22);
+}
+
+TEST(equipment_upgrade_star_failure_keeps_star_level) {
+    // 需求 3.4：升星失败不掉星。
+    const EquipmentRules rules = buildEquipmentRules();
+    const EquipmentTemplate templateDef = buildSwordTemplate();
+
+    // 构造一个必定失败的场景：成功率 0 的规则。
+    EquipmentRules failingRules = rules;
+    failingRules.starUpgrades.clear();
+    failingRules.starUpgrades.push_back({1, 500, 1, 0});
+
+    EquipmentInstance instance;
+    instance.templateId = templateDef.id;
+    instance.star = 1;
+    instance.slot = templateDef.slot;
+
+    int silver = 0;
+    int material = 0;
+    DeterministicRng failingRng(77);
+    ASSERT_TRUE(!upgradeStar(instance, failingRules, silver, material, failingRng));
+    ASSERT_EQ(instance.star, 1); // 星级不变
+    ASSERT_EQ(material, 1);      // 材料已消耗
+}
+
+TEST(equipment_upgrade_star_rejects_beyond_max_star) {
+    const EquipmentRules rules = buildEquipmentRules();
+    EquipmentInstance instance;
+    instance.star = rules.maxStar;
+
+    int silver = 0;
+    int material = 0;
+    DeterministicRng maxRng(79);
+    ASSERT_TRUE(!upgradeStar(instance, rules, silver, material, maxRng));
+    ASSERT_EQ(instance.star, rules.maxStar);
+}
+
+TEST(equipment_can_equip_checks_level_and_class) {
+    const EquipmentTemplate templateDef = buildSwordTemplate();
+    ASSERT_TRUE(!canEquip(templateDef, 5, ClassId::Warrior, Nation::Neutral));
+    ASSERT_TRUE(canEquip(templateDef, 10, ClassId::Warrior, Nation::Neutral));
+
+    EquipmentTemplate mageTemplate = templateDef;
+    mageTemplate.requiredClasses.push_back(ClassId::Mage);
+    ASSERT_TRUE(!canEquip(mageTemplate, 20, ClassId::Warrior, Nation::Neutral));
+    ASSERT_TRUE(canEquip(mageTemplate, 20, ClassId::Mage, Nation::Neutral));
+}
+
+TEST(equipment_can_equip_checks_nation_restriction) {
+    EquipmentTemplate templateDef = buildSwordTemplate();
+    templateDef.requiredNations.push_back(Nation::Wei);
+    ASSERT_TRUE(!canEquip(templateDef, 20, ClassId::Warrior, Nation::Shu));
+    ASSERT_TRUE(canEquip(templateDef, 20, ClassId::Warrior, Nation::Wei));
+}
+
+TEST(equipment_roll_produces_requested_affix_count) {
+    const EquipmentRules rules = buildEquipmentRules();
+    EquipmentTemplate templateDef = buildSwordTemplate();
+    templateDef.affixCount = 3;
+    for (int i = 0; i < 3; ++i) {
+        AffixPool pool;
+        pool.stat = StatType::Crit;
+        pool.minValue = 10;
+        pool.maxValue = 50;
+        pool.weight = 100;
+        templateDef.affixPool.push_back(pool);
+    }
+
+    DeterministicRng rng(31);
+    const EquipmentInstance instance = rollEquipment(templateDef, 1, rules, rng);
+    ASSERT_EQ(instance.affixes.size(), std::size_t(3));
+    for (const auto& affix : instance.affixes) {
+        ASSERT_TRUE(affix.value >= 10 && affix.value <= 50);
+    }
+}
+
+TEST(equipment_roll_respects_affix_pool_size_limit) {
+    const EquipmentRules rules = buildEquipmentRules();
+    EquipmentTemplate templateDef = buildSwordTemplate();
+    templateDef.affixCount = 5; // 池中只有 1 条
+
+    DeterministicRng rng(37);
+    const EquipmentInstance instance = rollEquipment(templateDef, 1, rules, rng);
+    ASSERT_EQ(instance.affixes.size(), std::size_t(1));
+}
+
+TEST(equipment_set_bonus_accumulates_across_thresholds) {
+    SetDefinition set;
+    set.id = 1;
+    set.name = "青铜套装";
+    AttributeSet twoPiece;
+    twoPiece.set(StatType::PhysDefense, 5);
+    AttributeSet fourPiece;
+    fourPiece.set(StatType::PhysAttack, 10);
+    set.bonuses.emplace_back(2, twoPiece);
+    set.bonuses.emplace_back(4, fourPiece);
+
+    std::vector<EquipmentInstance> equipped;
+    for (int i = 0; i < 3; ++i) {
+        EquipmentInstance instance;
+        instance.setId = 1;
+        equipped.push_back(instance);
+    }
+
+    const AttributeSet bonus = setBonusFor(equipped, {set});
+    // 3 件只满足 2 件档。
+    ASSERT_EQ(bonus.get(StatType::PhysDefense), 5);
+    ASSERT_EQ(bonus.get(StatType::PhysAttack), 0);
+
+    equipped.push_back(equipped.front());
+    const AttributeSet bonus4 = setBonusFor(equipped, {set});
+    ASSERT_EQ(bonus4.get(StatType::PhysDefense), 5);
+    ASSERT_EQ(bonus4.get(StatType::PhysAttack), 10);
+}
+
+TEST(equipment_gem_slots_unlock_with_star_level) {
+    const EquipmentRules rules = buildEquipmentRules();
+    ASSERT_EQ(gemSlotCount(rules, 1), 0);
+    ASSERT_EQ(gemSlotCount(rules, 3), 0);
+    ASSERT_EQ(gemSlotCount(rules, 4), 2);
+    ASSERT_EQ(gemSlotCount(rules, 15), 2);
+}
+
+TEST(equipment_refine_adds_percentage_of_base_stats) {
+    const EquipmentRules rules = buildEquipmentRules();
+    const EquipmentTemplate templateDef = buildSwordTemplate();
+    EquipmentInstance instance;
+    instance.star = 1;
+    instance.refine = 2;
+
+    const AttributeSet stats = equipmentStats(instance, templateDef, rules);
+    // 基础 20 + 精炼 2 级 × 50‰ × 20 = 2
+    ASSERT_EQ(stats.get(StatType::PhysAttack), 22);
+}
