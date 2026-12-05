@@ -60,6 +60,32 @@ C/S 交互——**通信方式可插拔**，服务端同时监听多种传输（
 
 统一信封 `{"code","message","data"}`，业务错误码与传输方式无关——换传输不改一行业务代码。**同步与异步双模式**（`call / call_async / call_with`）对所有传输一致，语义完全相同。方法论详见 **[FRAMEWORK.md](FRAMEWORK.md)** 第二章。
 
+### 桌面 GUI（Windows）
+
+`task-gui` 是零第三方依赖的原生 Win32 客户端，同时是**架构功能演示面板**：下拉框里的 25 个功能项直接调用当前框架的真实 API，逐项验证架构能力，不是另写一套模拟逻辑。
+
+```bash
+cmake --preset release && cmake --build --preset release
+./build/release/bin/task-gui.exe             # stdio 演示会自动拉起同目录的 stdio_rpc_helper.exe
+```
+
+演示面板不依赖外部进程：HTTP/TCP/管道/调用语义/鉴权演示会先连配置端点，连不上时自动在同进程起一个与 `task-server` 同构的内置服务端（真实传输 + 同一套 Router/Controller/用例），日志会标明走的是外部还是内置端点。也可以先启动 `task-server.exe`，演示会优先连它。底部任务列表按钮仍操作 `client.endpoint` 指向的服务端。
+
+可运行的演示项：
+
+| 分类 | 功能 |
+|------|------|
+| 五种传输 | HTTP、TCP、命名管道、进程内 `memory://`、父子进程 `stdio://`（含超时、EOF 优雅退出、启动失败） |
+| 双网络后端 | 查询、切 native、切 asio，切换后立刻做 TCP 往返 |
+| 调用语义 | 同步 `call`、异步 `Pending`、回调 `call_with`、限时超时、送达前取消、RequestId 唯一注入 |
+| 并发 | 16 路 × 50 请求压测、WorkerPool 阻塞唤醒 |
+| 协议 | JSON/信封/Result、LengthPrefix 编解码与残帧、端点解析 |
+| 业务分层 | 内存仓储 ↔ 文件仓储切换、领域校验（空标题/重复标题）、错误 token 返回 401 |
+
+- 顶部端点/令牌框对应 `Authorization: Bearer`，默认值来自 `config/app.conf` 的 `client.endpoint` / `auth.token`，可被 `APP_CLIENT_ENDPOINT` / `APP_AUTH_TOKEN` 覆盖；「参数」框供仓储演示填标题、鉴权演示填端点。
+- 结果区逐行输出 `[RUN] / [OK] / [PASS] / [FAIL]`，网络请求在工作线程执行，UI 线程只处理消息与绘制，不会卡死。
+- 底部「刷新任务/添加/完成」直接操作任务列表；GUI 仅在 `WIN32` 下构建，Linux/macOS 的 CI 与双后端验证不受影响。
+
 **超时与取消**：所有客户端入口都接受 `CallContext`——不限时/限时、不可取消/可取消自由组合；取消只在请求送达前生效，排队/连接/发送中的阻塞 I/O 会被 `cancel()` 真正唤醒（Windows 用 `CancelIoEx`，POSIX 用 `shutdown`）：
 
 ```cpp

@@ -107,6 +107,18 @@ target_link_libraries(task-client PRIVATE framework)
 apply_project_warnings(task-client)
 apply_sanitizers(task-client)
 
+# ============ 桌面 GUI（仅 Windows，零第三方依赖的原生 Win32 客户端） ============
+# 复用 fw::ApiClient，端点输入框可切换 http/tcp/pipe；Linux/macOS 不构建该目标，
+# 因此 CI 三平台无需额外依赖即可保持全绿。
+if(WIN32)
+    add_executable(task-gui WIN32 apps/gui_main.cpp)
+    # 链接 app_lib 而非只有 framework：GUI 的「业务分层」演示直接实例化
+    # TaskUseCases + 两种仓储，展示换实现不改上层。
+    target_link_libraries(task-gui PRIVATE app_lib)
+    apply_project_warnings(task-gui)
+    apply_sanitizers(task-gui)
+endif()
+
 # ============ 测试 ============
 enable_testing()
 add_subdirectory(tests)

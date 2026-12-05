@@ -304,6 +304,18 @@ stdio 是**常驻单通道**：同一时刻只允许一个在途请求（`send` 
 
 **POSIX 专项**：必须 `SIGPIPE = SIG_IGN`（框架已处理），否则"子进程已死 + 父端写"会直接杀死父进程而不是返回错误。`fork+exec` 还需两条硬约束：① exec 状态用 `FD_CLOEXEC` 管道回传（读到 errno = 启动失败，EOF = 成功），否则命令不存在时 `spawn` 会误报成功；② `waitpid` 成功回收后必须清空 `pid_`，否则析构时二次 wait 失败会误入 `terminate() → wait_for(-1)` 无限等待，进程无法退出（Windows 的 `WaitForSingleObject` 对已结束句柄仍返回信号，不会暴露此问题）。
 
+### 2.12 桌面 GUI 的接入边界
+
+`apps/gui_main.cpp`（Windows 原生 Win32，目标 `task-gui`）是一个**界面层示例**，用来说明"换界面不换业务"如何落地：
+
+- 界面只做三件事：读输入控件、显示结果、驱动消息泵。请求一律经 `fw::ApiClient::from_endpoint(endpoint, token)` 发出，与 CLI / SDK 共用信封、鉴权和可插拔传输；端点框改成 `tcp://` 或 `pipe://` 即切换传输，业务与界面代码都不用改。
+- **网络调用不得在 UI 线程执行**：按钮点击后把端点/令牌/标题复制进 `JobContext`，工作线程同步调用 `ApiClient`，结果用 `PostMessage(WM_APP+1)` 回投；UI 线程只处理 `JobResult`，避免阻塞消息循环产生"假死"。
+- 控件文本统一 UTF-8/WCHAR 显式转换（`MultiByteToWideChar` / `WideCharToMultiByte`），避免中文标题在 Win32 控件与 JSON 之间乱码；字体显式设为 9pt Microsoft YaHei UI，否则 `DEFAULT_GUI_FONT` 的位图行高会让中文列表项上下重叠。
+- 面板的「功能」下拉框是**架构验收清单**：每一项都直接调用本章各节的真实 API——五种传输（含 stdio 的 EOF/超时/启动失败）、双后端切换、三种调用模式、超时/取消/RequestId、WorkerPool 并发、协议编解码、仓储切换与领域校验、鉴权。演示代码与 `tests/` 的断言使用同一套公开接口，不通过测试专用后门。
+- 需要服务端的演示项（HTTP/TCP/管道/调用语义/鉴权）**不依赖外部进程**：先连配置端点，失败则在 GUI 进程内起一个 `fw::Server`，装配同一套 `Router` + `HttpController` + `BearerAuth` + `TaskUseCases`（与 `task-server` 的组合根同构），在独立端点重跑；日志标明走的是外部还是内置服务端。这样"演示能跑通"与"外部进程是否已启动"解耦，同时仍然走真实传输代码。
+- 业务演示链接 `app_lib` 并直接实例化 `TaskUseCases` + 内存/文件仓储，验证"换仓储不改用例"；其余演示只依赖 `framework`，界面层不穿透到领域细节。
+- 该目标仅在 `WIN32` 下加入构建，Linux/macOS 不编译；CI 三平台不需要引入 Qt/wxWidgets 等第三方依赖。其他平台若要做桌面客户端，替换本节第一层壳即可，下面 `ApiClient` 契约完全不变。
+
 ---
 
 ## 三、架构分层方法论
