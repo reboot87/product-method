@@ -24,7 +24,10 @@
 #include "framework/net/session_server.hpp"
 #include "game/infrastructure/config_loader.hpp"
 #include "game/infrastructure/sqlite_player_repository.hpp"
+#include "game/server/aoi_broadcaster.hpp"
+#include "game/server/audit_log.hpp"
 #include "game/server/dispatcher.hpp"
+#include "game/server/metrics.hpp"
 #include "game/server/session_registry.hpp"
 #include "game/server/tick_loop.hpp"
 
@@ -36,6 +39,10 @@ using game::server::RateLimitConfig;
 using game::server::SessionRegistry;
 using game::server::TickLoop;
 using game::server::GameDispatcher;
+using game::server::ServerMetrics;
+using game::server::AuditLog;
+using game::server::AoiBroadcaster;
+using game::server::AoiBroadcastRequest;
 using game::server::OutboundMessage;
 using game::server::InboundMessage;
 using game::server::PlayerRecord;
@@ -95,6 +102,15 @@ public:
     // 会话注册表（供集成测试查询）。
     SessionRegistry& sessions() noexcept { return sessions_; }
 
+    // 指标（供运维抓取与集成测试断言）。
+    ServerMetrics& metrics() noexcept { return metrics_; }
+
+    // 审计日志（经济行为的不可篡改记录）。
+    AuditLog& audit() noexcept { return audit_; }
+
+    // AOI 广播器。
+    AoiBroadcaster& aoi() noexcept { return aoi_; }
+
 private:
     // 绑定业务用例。
     void bindHandlers();
@@ -106,6 +122,13 @@ private:
 
     // 持久化。
     std::unique_ptr<SqlitePlayerRepository> repository_;
+
+    // 可观测性。
+    ServerMetrics metrics_;
+    AuditLog audit_;
+
+    // AOI 广播。
+    AoiBroadcaster aoi_;
 
     // 会话与逻辑。
     SessionRegistry sessions_;

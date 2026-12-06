@@ -456,3 +456,110 @@ TEST(game_server_counts_handled_messages) {
 
     client->close();
 }
+
+TEST(game_server_broadcasts_movement_to_nearby_players) {
+    // AOI 广播的端到端验证：两个玩家都在原点附近，
+    // 其中一个移动时，另一个必须收到位置更新。
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    auto first = fw::make_tcp_session();
+    auto second = fw::make_tcp_session();
+    ClientInbox firstInbox;
+    ClientInbox secondInbox;
+
+    ASSERT_TRUE(first->connect(fixture.endpoint(),
+                               [&](fw::SessionMessage message) { firstInbox.push(std::move(message)); },
+                               [](std::string) {})
+                   .ok());
+    ASSERT_TRUE(second->connect(fixture.endpoint(),
+                                [&](fw::SessionMessage message) { secondInbox.push(std::move(message)); },
+                                [](std::string) {})
+                   .ok());
+
+    // 两个玩家都登录，出生在同一位置（原点在视野内）。
+    Json loginA = Json::Object{};
+    loginA["account"] = Json(std::string("aoi_a"));
+    loginA["token"] = Json(std::string("token"));
+    fw::SessionMessage replyA;
+    ASSERT_TRUE(exchange(first, &firstInbox, "session.login", loginA, "session.login_result",
+                          &replyA));
+
+    Json loginB = Json::Object{};
+    loginB["account"] = Json(std::string("aoi_b"));
+    loginB["token"] = Json(std::string("token"));
+    fw::SessionMessage replyB;
+    ASSERT_TRUE(exchange(second, &secondInbox, "session.login", loginB, "session.login_result",
+                          &replyB));
+
+    // 第一个玩家移动：第二个玩家应收到广播。
+    Json move = Json::Object{};
+    move["target_x"] = Json(50.0);
+    move["target_y"] = Json(50.0);
+    ASSERT_TRUE(first->send(fw::SessionMessage{"move.request", 2, move}).ok());
+
+    // 第二个玩家的收件箱里应出现一个推送帧（seq = 0）。
+    ASSERT_TRUE(secondInbox.waitForType("move.update", std::chrono::seconds(20)));
+
+    fw::SessionMessage broadcast;
+    ASSERT_TRUE(secondInbox.take("move.update", &broadcast));
+    // 广播帧 seq = 0（推送而非请求响应）。
+    ASSERT_EQ(broadcast.seq, 0u);
+    ASSERT_EQ(broadcast.data.at("x").as_double(), 50.0);
+
+    first->close();
+    second->close();
+}
+
+TEST(game_server_records_audit_events_for_login) {
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    auto client = fw::make_tcp_session();
+    ClientInbox inbox;
+    ASSERT_TRUE(client->connect(fixture.endpoint(),
+                                [&](fw::SessionMessage message) { inbox.push(std::move(message)); },
+                                [](std::string) {})
+                    .ok());
+
+    Json login = Json::Object{};
+    login["account"] = Json(std::string("audited"));
+    login["token"] = Json(std::string("token"));
+    fw::SessionMessage reply;
+    ASSERT_TRUE(exchange(client, &inbox, "session.login", login, "session.login_result", &reply));
+
+    // 登录必须留痕，且审计链完整。
+    for (int i = 0; i < 100 && fixture.server().audit().size() == 0; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    ASSERT_TRUE(fixture.server().audit().size() >= 1u);
+    ASSERT_TRUE(fixture.server().audit().verify_chain());
+    ASSERT_TRUE(fixture.server().audit().entries()[0].find("login") != std::string::npos);
+
+    client->close();
+}
+
+TEST(game_server_exposes_prometheus_metrics) {
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    auto client = fw::make_tcp_session();
+    ClientInbox inbox;
+    ASSERT_TRUE(client->connect(fixture.endpoint(),
+                                [&](fw::SessionMessage message) { inbox.push(std::move(message)); },
+                                [](std::string) {})
+                    .ok());
+
+    Json login = Json::Object{};
+    login["account"] = Json(std::string("measured"));
+    login["token"] = Json(std::string("token"));
+    fw::SessionMessage reply;
+    ASSERT_TRUE(exchange(client, &inbox, "session.login", login, "session.login_result", &reply));
+
+    const std::string metrics = fixture.server().metrics().render();
+    ASSERT_TRUE(metrics.find("game_messages_received_total") != std::string::npos);
+    ASSERT_TRUE(metrics.find("game_tick_latency_ms_count") != std::string::npos);
+    ASSERT_TRUE(metrics.find("game_online_sessions") != std::string::npos);
+
+    client->close();
+}

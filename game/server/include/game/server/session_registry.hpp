@@ -87,6 +87,11 @@ public:
     // 解除登录态。
     void deauthenticate(std::uint64_t session_id);
 
+    // 查玩家 ID 对应的会话 ID。AOI 广播按玩家 ID 找目标，
+    // 但发消息要的是会话 ID，因此需要反向索引。
+    // 返回 false 表示该玩家不在线。
+    bool find_session_by_player(std::uint64_t player_id, std::uint64_t* session_id) const;
+
     // 速率限制检查：是否允许该会话再处理一条消息。
     // 超出时按配置决定是否断开。
     bool allow_message(std::uint64_t session_id, bool* should_disconnect);

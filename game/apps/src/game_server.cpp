@@ -12,6 +12,13 @@ using namespace game::server;
 
 namespace {
 
+// 当前时刻（毫秒，自纪元起）：审计记录的时间戳。
+std::int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
 // 玩家 ID 生成器：服务端分配，客户端不可自选。
 std::uint64_t nextPlayerId(std::uint64_t& counter) {
     // 起始值避开 0（0 表示无效 ID）。
@@ -57,7 +64,17 @@ fw::Result<void> GameServer::start() {
 
     // 4) 逻辑帧回调：把入站消息交给分发器。
     tick_loop_.set_handler([this](const InboundMessage& message, TickLoop::TickContext& ctx) {
-        dispatcher_.dispatch(message, ctx);
+        metrics_.add_messages_received();
+        const auto outcome = dispatcher_.dispatch(message, ctx);
+        if (outcome != DispatchOutcome::Ok) {
+            metrics_.add_messages_rejected();
+        }
+    });
+
+    // 4b) 帧末观测：记录 tick 处理延迟（方案 6.1 的 P99 < 16.6ms 指标）。
+    tick_loop_.set_observer([this](std::uint64_t, std::int64_t duration_us) {
+        metrics_.tick_latency().observe(static_cast<double>(duration_us) /
+                                            game::server::kMicrosPerMilli);
     });
 
     // 5) 帧末广播：把本帧产出的消息写回各会话。
@@ -122,6 +139,19 @@ fw::Result<void> GameServer::start() {
         [this](fw::IServerSession& session, std::string) {
             // 断开：清理会话状态。
             const std::uint64_t session_id = session.id();
+            SessionInfo info;
+            if (sessions_.find(session_id, &info) && info.player_id != 0) {
+                // 角色离开场景：移出 AOI。
+                aoi_.remove_receiver(info.player_id);
+
+                AuditEvent event;
+                event.type = AuditEventType::Logout;
+                event.player_id = info.player_id;
+                event.session_id = session_id;
+                event.timestamp_ms = nowMs();
+                event.detail = fw::Json::Object{};
+                audit_.append(event);
+            }
             sessions_.unregister_session(session_id);
             std::lock_guard<std::mutex> lock(sessions_map_mutex_);
             live_sessions_.erase(session_id);
@@ -227,6 +257,19 @@ void GameServer::bindHandlers() {
 
             sessions_.authenticate(ctx.session_id(), account, record.player_id);
 
+            // 加入 AOI：登录角色进入场景视野管理。
+            aoi_.add_receiver(record.player_id, record.x, record.y);
+
+            // 审计：登录是安全事件，必须留痕。
+            AuditEvent event;
+            event.type = AuditEventType::Login;
+            event.player_id = record.player_id;
+            event.session_id = ctx.session_id();
+            event.timestamp_ms = nowMs();
+            event.detail = fw::Json::Object{};
+            event.detail["account"] = fw::Json(account);
+            audit_.append(event);
+
             // 回复角色快照。
             fw::Json reply = fw::Json::Object{};
             reply["player_id"] = fw::Json(static_cast<double>(record.player_id));
@@ -262,12 +305,30 @@ void GameServer::bindHandlers() {
                 return;
             }
 
+            // AOI：位置变化后更新网格，并广播给视野内的其他玩家。
+            aoi_.move_receiver(ctx.player_id(), record.x, record.y);
+
             fw::Json update = fw::Json::Object{};
             update["entity_id"] = fw::Json(static_cast<double>(ctx.player_id()));
             update["x"] = fw::Json(static_cast<double>(record.x));
             update["y"] = fw::Json(static_cast<double>(record.y));
             update["tick"] = fw::Json(static_cast<double>(ctx.tick()));
             ctx.reply("move.update", update);
+
+            // 广播给视野内的其他接收者（服务端权威的位置同步）。
+            // AOI 给的是玩家 ID，发送需要会话 ID：先做反向映射。
+            AoiBroadcastRequest request;
+            request.source_id = ctx.player_id();
+            request.type = "move.update";
+            request.payload = update.dump();
+            for (const auto target_player_id : aoi_.broadcast_targets(request)) {
+                std::uint64_t target_session_id = 0;
+                if (!sessions_.find_session_by_player(target_player_id, &target_session_id)) {
+                    continue;
+                }
+                ctx.broadcast_to(target_session_id, "move.update", update);
+            }
+
             *outcome = DispatchOutcome::Ok;
         });
 }

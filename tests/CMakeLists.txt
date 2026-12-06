@@ -77,6 +77,7 @@ target_link_libraries(unit_game_config PRIVATE app_lib framework game_domain gam
 add_executable(unit_game_server
     ${TEST_COMMON_SOURCES}
     test_game_server.cpp
+    test_game_server_observability.cpp
 )
 target_link_libraries(unit_game_server PRIVATE app_lib framework game_server game_domain game_protocol)
 

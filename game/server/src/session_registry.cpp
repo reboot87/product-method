@@ -87,6 +87,21 @@ void SessionRegistry::deauthenticate(std::uint64_t session_id) {
     it->second.state = SessionState::Connected;
 }
 
+bool SessionRegistry::find_session_by_player(std::uint64_t player_id,
+                                            std::uint64_t* session_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& entry : sessions_) {
+        if (entry.second.player_id == player_id &&
+            entry.second.state == SessionState::Authenticated) {
+            if (session_id != nullptr) {
+                *session_id = entry.first;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 bool SessionRegistry::allow_message(std::uint64_t session_id, bool* should_disconnect) {
     if (should_disconnect != nullptr) {
         *should_disconnect = false;

@@ -128,6 +128,9 @@ add_library(game_server STATIC
     game/server/src/tick_loop.cpp
     game/server/src/session_registry.cpp
     game/server/src/dispatcher.cpp
+    game/server/src/aoi_broadcaster.cpp
+    game/server/src/audit_log.cpp
+    game/server/src/metrics.cpp
 )
 target_include_directories(game_server PUBLIC game/server/include)
 target_link_libraries(game_server PUBLIC game_domain game_protocol framework)

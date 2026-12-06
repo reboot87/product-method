@@ -8,9 +8,10 @@
 //   * 但它们仍需具名——裸数字出现在代码里既无法自解释，
 //     也让数值门禁无法区分「参数」与「忘了提取的平衡数值」。
 //
-// 门禁按 basename=constants.hpp 豁免，与领域层、协议层同一约定。
+// 门禁按 basename=constants.hpp 豁免，与领域层、协议层、基础设施层同一约定。
 
 #include <cstdint>
+#include <vector>
 
 namespace game::server {
 
@@ -35,5 +36,30 @@ inline constexpr std::size_t kInboundQueueMultiplier = 16;
 
 // 单次 accept 最多接受的连接数：防止连接风暴长时间占用调用方线程。
 inline constexpr std::size_t kMaxAcceptPerPoll = 64;
+
+// 微秒转毫秒的除数（tick 延迟观测用）。
+inline constexpr double kMicrosPerMilli = 1000.0;
+
+// ---- 指标定义：直方图桶边界 ----
+//
+// 桶边界属于「指标定义」而非服务端运行参数，但同样不该以裸数字
+// 出现在代码里——门禁无法区分「参数」与「忘了提取的数值」。
+
+// tick 延迟的桶边界（毫秒）。
+// 16.6ms 是关键阈值（60 tick/s 的帧预算）：超过即意味着这一帧已经丢帧，
+// 因此在该处附近细分，便于直接读出「有多少帧超预算」。
+inline std::vector<double> tickLatencyBuckets() {
+    return {1.0, 2.0, 4.0, 8.0, 12.0, 16.6, 25.0, 50.0, 100.0, 250.0, 500.0};
+}
+
+// 消息处理延迟的桶边界（毫秒）。
+inline std::vector<double> messageLatencyBuckets() {
+    return {1.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0};
+}
+
+// 数据库操作延迟的桶边界（毫秒）。
+inline std::vector<double> dbLatencyBuckets() {
+    return {0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 500.0};
+}
 
 } // namespace game::server

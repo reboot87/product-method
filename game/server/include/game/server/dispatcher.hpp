@@ -53,6 +53,12 @@ public:
         tick_.send(session_id_, std::move(type), 0, payload.dump());
     }
 
+    // 发给另一个会话（seq = 0 的推送帧）。
+    // 用于 AOI 广播：某个实体的状态变化要推给视野内的其他玩家。
+    void broadcast_to(std::uint64_t target_session_id, std::string type, fw::Json payload) {
+        tick_.send(target_session_id, std::move(type), 0, payload.dump());
+    }
+
     std::uint64_t session_id() const noexcept { return session_id_; }
     std::uint64_t seq() const noexcept { return seq_; }
     std::uint64_t player_id() const noexcept { return player_id_; }
