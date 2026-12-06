@@ -68,12 +68,27 @@ std::uint32_t tile_hash(int x, int y, std::uint32_t salt) {
     return value;
 }
 
-enum class Terrain { Grass, Road, Water };
+enum class Terrain { Grass, GrassDeep, Road, Plaza, Water, Bank };
+
+// 河流中心线：随 x 正弦弯曲，避免第一版的水平直线水带。
+double river_center_y(int tx) {
+    return kRiverBaseY + kRiverAmplitude * std::sin(tx * kRiverFrequency);
+}
 
 Terrain terrain_at(int tx, int ty) {
-    const int river_offset = static_cast<int>(tile_hash(tx, 0, 0x51u) % 3u);
-    if ((ty + river_offset) % kWaterPatchPeriod == 0) return Terrain::Water;
-    if (tx % kRoadStripePeriod == 0) return Terrain::Road;
+    const double river_y = river_center_y(tx);
+    const double river_distance = std::abs(static_cast<double>(ty) - river_y);
+    if (river_distance <= kRiverHalfWidth) return Terrain::Water;
+    if (river_distance <= kRiverHalfWidth + 1.0) return Terrain::Bank;
+
+    // 城镇广场与十字主路：中心区域用石板，向外延伸成道路。
+    if (std::abs(tx) <= kPlazaRadius && std::abs(ty) <= kPlazaRadius) return Terrain::Plaza;
+    if (std::abs(tx) <= kRoadHalfWidth && std::abs(ty) <= kRoadLength) return Terrain::Road;
+    if (std::abs(ty) <= kRoadHalfWidth && std::abs(tx) <= kRoadLength) return Terrain::Road;
+
+    // 外围按到城镇的距离划分密林与草地。
+    const double dist = std::hypot(static_cast<double>(tx), static_cast<double>(ty));
+    if (dist > kForestStartRadius) return Terrain::GrassDeep;
     return Terrain::Grass;
 }
 
@@ -118,6 +133,24 @@ struct DrawItem {
     int height{0};
     double sort_y{0.0};
 };
+
+// 建筑锚点（世界瓦片坐标）+ 外观样式。程序化生成，非网络实体。
+struct BuildingAnchor {
+    int tx{0};
+    int ty{0};
+    int style{0};
+};
+
+// 城镇建筑布局：环绕广场，留出主路与玩家出生点。
+const std::array<BuildingAnchor, kBuiltStructureCount>& building_layout() {
+    static const std::array<BuildingAnchor, kBuiltStructureCount> layout{{
+        {-8, -7, 0}, {-3, -9, 1}, {3, -9, 2}, {8, -7, 0},
+        {-10, -1, 1}, {10, -1, 2},
+        {-9, 6, 2}, {-4, 9, 0}, {3, 9, 1}, {9, 6, 0},
+        {0, 13, 2},
+    }};
+    return layout;
+}
 
 } // namespace
 
@@ -209,28 +242,51 @@ struct SdlRenderer::Impl {
                 }
                 return;
             }
-            if (kind == Terrain::Road) {
-                rect_px(px, w, h, 0, 0, w, h, alternate ? color(kColorRoadAlt)
-                                                        : color(kColorRoad), fmt);
-                for (int y = 0; y < h; y += 8) {
-                    for (int x = 0; x < w; ++x) {
-                        if (y == 0 || x % 8 == 0) {
-                            put_pixel(px, w, h, x, y, shade(color(kColorRoad), 0.78), fmt);
-                        }
+            if (kind == Terrain::Bank) {
+                rect_px(px, w, h, 0, 0, w, h, color(kColorBank), fmt);
+                std::uint32_t seed = 0x51u + static_cast<std::uint32_t>(variant) * 104729u;
+                for (int i = 0; i < 12; ++i) {
+                    seed = seed * 1664525u + 1013904223u;
+                    const int x = static_cast<int>(seed >> 16) % w;
+                    seed = seed * 1664525u + 1013904223u;
+                    const int y = static_cast<int>(seed >> 16) % h;
+                    circle_px(px, w, h, x, y, 1, color(kColorStone), fmt, true);
+                }
+                return;
+            }
+            if (kind == Terrain::Plaza || kind == Terrain::Road) {
+                const SDL_Color base = kind == Terrain::Plaza
+                                           ? color(kColorPlazaBase)
+                                           : (alternate ? color(kColorStoneAlt)
+                                                        : color(kColorStone));
+                rect_px(px, w, h, 0, 0, w, h, base, fmt);
+                // 石板缝：错缝铺装，明显区别于第一版的纯色竖条。
+                const int cell = kind == Terrain::Plaza ? 16 : 10;
+                for (int y = 0; y < h; y += cell) {
+                    rect_px(px, w, h, 0, y, w, 1, color(kColorStoneSeam), fmt);
+                    const int shift = ((y / cell) % 2) * (cell / 2);
+                    for (int x = shift; x < w; x += cell) {
+                        rect_px(px, w, h, x, y, 1, cell, color(kColorStoneSeam), fmt);
                     }
                 }
                 return;
             }
-            rect_px(px, w, h, 0, 0, w, h, alternate ? color(kColorGrassAlt)
-                                                    : color(kColorGrass), fmt);
+            // 草地 / 密林：密林底色更深、草叶更密，形成区域层次。
+            const bool deep = kind == Terrain::GrassDeep;
+            rect_px(px, w, h, 0, 0, w, h, deep ? color(kColorGrassDeep)
+                                               : (alternate ? color(kColorGrassAlt)
+                                                            : color(kColorGrass)), fmt);
             std::uint32_t seed = 0x1234u + static_cast<std::uint32_t>(variant) * 7919u;
-            for (int i = 0; i < 22; ++i) {
+            const int blades = deep ? 40 : 22;
+            for (int i = 0; i < blades; ++i) {
                 seed = seed * 1664525u + 1013904223u;
                 const int x = static_cast<int>(seed >> 16) % w;
                 seed = seed * 1664525u + 1013904223u;
                 const int y = static_cast<int>(seed >> 16) % h;
-                put_pixel(px, w, h, x, y, color(kColorGrassBlade), fmt);
-                put_pixel(px, w, h, x, y - 1, color(kColorGrassBlade), fmt);
+                const SDL_Color blade = deep ? shade(color(kColorGrassBlade), 0.8)
+                                             : color(kColorGrassBlade);
+                put_pixel(px, w, h, x, y, blade, fmt);
+                put_pixel(px, w, h, x, y - 1, blade, fmt);
             }
         });
     }
@@ -240,7 +296,7 @@ struct SdlRenderer::Impl {
         if (kind == "tree") {
             return build_texture(key, kTreePixels, kTreePixels,
                                  [](Uint32* px, int w, int h, const SDL_PixelFormat* fmt) {
-                circle_px(px, w, h, w / 2, h - 11, 10, color(kColorShadow), fmt, true);
+                circle_px(px, w, h, w / 2, h - 11, 11, color(kColorShadow), fmt, true);
                 rect_px(px, w, h, w / 2 - 3, h - 20, 6, 18, color(kColorTrunk), fmt);
                 circle_px(px, w, h, w / 2, 15, 13, color(kColorLeaves), fmt, true);
                 circle_px(px, w, h, w / 2 - 5, 11, 8, color(kColorLeavesLight), fmt, true);
@@ -260,6 +316,91 @@ struct SdlRenderer::Impl {
             rect_px(px, w, h, w / 2, 6, 1, 7, color(kColorGrassBlade), fmt);
             circle_px(px, w, h, w / 2, 4, 3, color(kColorFlower), fmt, true);
             put_pixel(px, w, h, w / 2, 4, color(kColorFlowerGold), fmt);
+        });
+    }
+
+    // 程序化建筑：地基阴影、砖墙、斜屋顶（带瓦缝）、门窗与烟囱。
+    // 三种 style 对应不同屋顶配色；同一 style 永远得到同一像素。
+    SDL_Texture* building_texture(int style) {
+        const std::string key = "building_" + std::to_string(style);
+        const int w = kDefaultTilePixels * kBuildingTileWidthMax;
+        const int h = kDefaultTilePixels * kBuildingTileHeightMax + 12;
+        return build_texture(key, w, h, [style](Uint32* px, int pw, int ph,
+                                                const SDL_PixelFormat* fmt) {
+            const SDL_Color roof = style == 0 ? color(kColorRoofRed)
+                                              : (style == 1 ? color(kColorRoofBlue)
+                                                            : color(kColorRoofBrown));
+            // 地面投影。
+            circle_px(px, pw, ph, pw / 2, ph - 8, pw / 2 - 6, color(kColorShadow), fmt, true);
+            // 墙体：留出左右屋檐。
+            const int wall_left = 10;
+            const int wall_right = pw - 10;
+            const int wall_top = 26;
+            const int wall_bottom = ph - 8;
+            rect_px(px, pw, ph, wall_left, wall_top, wall_right - wall_left,
+                    wall_bottom - wall_top, color(kColorWall), fmt);
+            // 砖缝纹理。
+            for (int y = wall_top + 6; y < wall_bottom; y += 7) {
+                rect_px(px, pw, ph, wall_left, y, wall_right - wall_left, 1,
+                        color(kColorWallBrick), fmt);
+            }
+            for (int x = wall_left + 8; x < wall_right; x += 14) {
+                rect_px(px, pw, ph, x, wall_top, 1, wall_bottom - wall_top,
+                        shade(color(kColorWallShade), 1.0), fmt);
+            }
+            // 屋顶：梯形两坡，顶边收窄。
+            for (int y = 4; y <= wall_top; ++y) {
+                const double t = static_cast<double>(y - 4) / (wall_top - 4);
+                const int half = static_cast<int>(std::lround(10 + t * (pw / 2 - 12)));
+                const int left = pw / 2 - half;
+                const int right = pw / 2 + half;
+                rect_px(px, pw, ph, left, y, right - left, 1, roof, fmt);
+                // 瓦缝：沿坡面交错亮点。
+                if ((y - 4) % 4 == 0) {
+                    for (int x = left + 3; x < right - 2; x += 7) {
+                        put_pixel(px, pw, ph, x, y, color(kColorRoofTile), fmt);
+                    }
+                }
+            }
+            // 屋脊线。
+            rect_px(px, pw, ph, pw / 2 - 12, 3, 24, 2, shade(roof, 0.75), fmt);
+            // 门。
+            const int door_w = 16;
+            const int door_h = 22;
+            const int door_x = pw / 2 - door_w / 2;
+            rect_px(px, pw, ph, door_x, wall_bottom - door_h, door_w, door_h,
+                    color(kColorDoor), fmt);
+            rect_px(px, pw, ph, door_x - 1, wall_bottom - door_h - 1, door_w + 2, 1,
+                    color(kColorWindowFrame), fmt);
+            // 两扇窗，暖光。
+            for (int wx : {wall_left + 12, wall_right - 26}) {
+                rect_px(px, pw, ph, wx, wall_top + 12, 14, 12, color(kColorWindowFrame), fmt);
+                rect_px(px, pw, ph, wx + 2, wall_top + 14, 10, 8, color(kColorWindow), fmt);
+                rect_px(px, pw, ph, wx + 6, wall_top + 14, 2, 8,
+                        color(kColorWindowFrame), fmt);
+            }
+            // 烟囱。
+            rect_px(px, pw, ph, pw / 2 + 16, 8, 8, 16, shade(color(kColorWallShade), 0.9), fmt);
+            rect_px(px, pw, ph, pw / 2 + 15, 7, 10, 2, color(kColorWindowFrame), fmt);
+        });
+    }
+
+    // 中心喷泉：石砌圆池 + 水柱，作为广场视觉焦点。
+    SDL_Texture* fountain_texture() {
+        return build_texture("fountain", 64, 56,
+                             [](Uint32* px, int w, int h, const SDL_PixelFormat* fmt) {
+            circle_px(px, w, h, w / 2, h - 10, 26, color(kColorShadow), fmt, true);
+            circle_px(px, w, h, w / 2, h - 14, 24, color(kColorFountainStone), fmt, true);
+            circle_px(px, w, h, w / 2, h - 14, 19, color(kColorFountain), fmt, true);
+            for (int a = 0; a < 12; ++a) {
+                const double angle = a * kPi / 6.0;
+                const int sx = w / 2 + static_cast<int>(std::lround(std::cos(angle) * 15));
+                const int sy = h - 14 + static_cast<int>(std::lround(std::sin(angle) * 15));
+                put_pixel(px, w, h, sx, sy, color(kColorWaterFoam), fmt);
+            }
+            rect_px(px, w, h, w / 2 - 3, 12, 6, h - 28, color(kColorFountainStone), fmt);
+            circle_px(px, w, h, w / 2, 12, 6, color(kColorFountainStone), fmt, true);
+            circle_px(px, w, h, w / 2, 20, 4, color(kColorWaterFoam), fmt, true);
         });
     }
 
@@ -290,6 +431,38 @@ struct SdlRenderer::Impl {
             rect_px(px, w, h, center + 12, 12, 2, 18, color(kColorWeapon), fmt);
             rect_px(px, w, h, center + 10, 11, 6, 2, color(kColorGold), fmt);
             if (local) circle_px(px, w, h, center, h - 3, 12, color(kColorGlowLocal), fmt, false);
+        });
+    }
+
+    // 装饰性镇民 / 野兽：视觉上用低饱和配色且不带血条与 ID，
+    // 明确区别于服务端权威实体。纯本地生成，不进入 WorldState。
+    SDL_Texture* ambient_texture(bool critter, int variant) {
+        const std::string key = std::string("ambient_") + (critter ? "critter_" : "villager_") +
+                                std::to_string(variant);
+        return build_texture(key, kDefaultTilePixels, kCharacterPixels,
+                             [critter, variant](Uint32* px, int w, int h,
+                                                const SDL_PixelFormat* fmt) {
+            const SDL_Color outline = color(kColorOutline);
+            const int center = w / 2;
+            circle_px(px, w, h, center, h - 3, critter ? 8 : 9, color(kColorShadow), fmt, true);
+            if (critter) {
+                // 野兽：低矮身体 + 头 + 尾巴，四足。
+                const SDL_Color fur = shade(color(kColorAmbientTint), variant % 2 ? 0.8 : 1.0);
+                rect_px(px, w, h, center - 11, h - 18, 20, 10, fur, fmt);
+                circle_px(px, w, h, center + 10, h - 19, 6, fur, fmt, true);
+                rect_px(px, w, h, center - 9, h - 8, 3, 6, shade(fur, 0.7), fmt);
+                rect_px(px, w, h, center + 7, h - 8, 3, 6, shade(fur, 0.7), fmt);
+                rect_px(px, w, h, center - 13, h - 22, 5, 3, shade(fur, 0.7), fmt);
+                put_pixel(px, w, h, center + 12, h - 20, outline, fmt);
+            } else {
+                // 镇民：朴素长袍 + 头巾，暗淡配色。
+                const SDL_Color robe = shade(color(kColorAmbientTint), 0.7 + (variant % 3) * 0.1);
+                rect_px(px, w, h, center - 8, 18, 16, h - 24, robe, fmt);
+                rect_px(px, w, h, center - 9, 18, 2, h - 24, outline, fmt);
+                rect_px(px, w, h, center + 7, 18, 2, h - 24, outline, fmt);
+                circle_px(px, w, h, center, 10, 6, color(kColorSkin), fmt, true);
+                rect_px(px, w, h, center - 6, 4, 12, 4, shade(robe, 0.8), fmt);
+            }
         });
     }
 
@@ -332,10 +505,10 @@ struct SdlRenderer::Impl {
                    bool outline = false) {
         SDL_Texture* texture = text_texture(value, fg, size, outline);
         if (texture == nullptr) return;
-        int w = 0;
-        int h = 0;
-        if (SDL_QueryTexture(texture, nullptr, nullptr, &w, &h) != 0) return;
-        const SDL_Rect target{static_cast<int>(x), static_cast<int>(y), w, h};
+        int tw = 0;
+        int th = 0;
+        if (SDL_QueryTexture(texture, nullptr, nullptr, &tw, &th) != 0) return;
+        const SDL_Rect target{static_cast<int>(x), static_cast<int>(y), tw, th};
         SDL_RenderCopy(renderer, texture, nullptr, &target);
     }
 
@@ -359,14 +532,14 @@ struct SdlRenderer::Impl {
         }
     }
 
-    void round_panel(SDL_Rect rect, SDL_Color fill, SDL_Color border) {
+    void round_panel(SDL_Rect rect, SDL_Color fg, SDL_Color border) {
         const int r = std::min(kPanelCornerRadius, std::min(rect.w, rect.h) / 2);
-        fill_circle(rect.x + r, rect.y + r, r, fill);
-        fill_circle(rect.x + rect.w - r - 1, rect.y + r, r, fill);
-        fill_circle(rect.x + r, rect.y + rect.h - r - 1, r, fill);
-        fill_circle(rect.x + rect.w - r - 1, rect.y + rect.h - r - 1, r, fill);
-        fill_rect(SDL_Rect{rect.x + r, rect.y, rect.w - r * 2, rect.h}, fill);
-        fill_rect(SDL_Rect{rect.x, rect.y + r, rect.w, rect.h - r * 2}, fill);
+        fill_circle(rect.x + r, rect.y + r, r, fg);
+        fill_circle(rect.x + rect.w - r - 1, rect.y + r, r, fg);
+        fill_circle(rect.x + r, rect.y + rect.h - r - 1, r, fg);
+        fill_circle(rect.x + rect.w - r - 1, rect.y + rect.h - r - 1, r, fg);
+        fill_rect(SDL_Rect{rect.x + r, rect.y, rect.w - r * 2, rect.h}, fg);
+        fill_rect(SDL_Rect{rect.x, rect.y + r, rect.w, rect.h - r * 2}, fg);
 
         SDL_SetRenderDrawColor(renderer, border.r, border.g, border.b, border.a);
         for (int y = -r; y <= 0; ++y) {
@@ -402,8 +575,8 @@ struct SdlRenderer::Impl {
         }
         outline_rect(rect, color(kColorPanelBorder));
         if (!label.empty()) {
-            const int text_w = static_cast<int>(label.size()) * 6;
-            draw_text(rect.x + (rect.w - text_w) / 2, rect.y - 1, label,
+            const int label_w = static_cast<int>(label.size()) * 6;
+            draw_text(rect.x + (rect.w - label_w) / 2, rect.y - 1, label,
                       color(kColorText), kSmallFontPointSize, true);
         }
     }
@@ -430,6 +603,28 @@ struct SdlRenderer::Impl {
         }
     }
 
+    void collect_buildings(const Camera& camera, std::vector<DrawItem>& items) {
+        const int tile = kDefaultTilePixels;
+        const double origin_x = width / 2.0 - camera.x() * tile;
+        const double origin_y = height / 2.0 - camera.y() * tile;
+        for (const BuildingAnchor& anchor : building_layout()) {
+            SDL_Texture* texture = building_texture(anchor.style);
+            if (texture == nullptr) continue;
+            const int tw = tile * kBuildingTileWidthMax;
+            const int th = tile * kBuildingTileHeightMax + 12;
+            const double sx = origin_x + static_cast<double>(anchor.tx) * tile;
+            const double sy = origin_y + (static_cast<double>(anchor.ty) + 1.0) * tile;
+            items.push_back(DrawItem{texture, sx - tw / 2.0, sy - th, tw, th,
+                                     static_cast<double>(anchor.ty) + 1.0});
+        }
+        SDL_Texture* fountain = fountain_texture();
+        if (fountain != nullptr) {
+            const double sx = origin_x + tile * 0.5;
+            const double sy = origin_y + tile * 1.0;
+            items.push_back(DrawItem{fountain, sx - 32.0, sy - 56.0, 64, 56, 1.0});
+        }
+    }
+
     void collect_decorations(const Camera& camera, std::vector<DrawItem>& items) {
         const int tile = kDefaultTilePixels;
         const double origin_x = width / 2.0 - camera.x() * tile;
@@ -440,23 +635,62 @@ struct SdlRenderer::Impl {
         const int last_y = first_y + static_cast<int>(std::ceil(height / tile)) + 3;
         for (int ty = first_y; ty <= last_y; ++ty) {
             for (int tx = first_x; tx <= last_x; ++tx) {
-                if (terrain_at(tx, ty) != Terrain::Grass) continue;
+                const Terrain kind = terrain_at(tx, ty);
+                if (kind != Terrain::Grass && kind != Terrain::GrassDeep) continue;
                 const std::uint32_t roll = tile_hash(tx, ty, 0x9e3779b9u);
-                const char* kind = nullptr;
-                if (roll % kTreeDensityDivisor == 0) kind = "tree";
-                else if (roll % kRockDensityDivisor == 0) kind = "rock";
-                else if (roll % kFlowerDensityDivisor == 0) kind = "flower";
-                if (kind == nullptr) continue;
-                SDL_Texture* texture = decoration_texture(kind);
+                const char* kind_name = nullptr;
+                if (roll % kTreeDensityDivisor == 0) kind_name = "tree";
+                else if (roll % kRockDensityDivisor == 0) kind_name = "rock";
+                else if (roll % kFlowerDensityDivisor == 0) kind_name = "flower";
+                if (kind_name == nullptr) continue;
+                SDL_Texture* texture = decoration_texture(kind_name);
                 if (texture == nullptr) continue;
-                const int size = std::string(kind) == "tree"
+                const int size = std::string(kind_name) == "tree"
                                      ? kTreePixels
-                                     : (std::string(kind) == "rock" ? kRockPixels : 14);
+                                     : (std::string(kind_name) == "rock" ? kRockPixels : 14);
                 const double sx = origin_x + (static_cast<double>(tx) + 0.5) * tile;
                 const double sy = origin_y + (static_cast<double>(ty) + 0.9) * tile;
                 items.push_back(DrawItem{texture, sx - size / 2.0, sy - size, size, size,
                                          static_cast<double>(ty) + 0.9});
             }
+        }
+    }
+
+    // 装饰性镇民与野兽：固定锚点 + 时间驱动的微小摆动。
+    // 只在广场与城镇周边活动，避开道路中心。纯视觉，不是服务端实体。
+    void collect_ambient(const Camera& camera, std::chrono::steady_clock::time_point now,
+                         std::vector<DrawItem>& items) {
+        const int tile = kDefaultTilePixels;
+        const double origin_x = width / 2.0 - camera.x() * tile;
+        const double origin_y = height / 2.0 - camera.y() * tile;
+        const double seconds = std::chrono::duration<double>(
+            now.time_since_epoch()).count();
+
+        for (int i = 0; i < kAmbientVillagerCount; ++i) {
+            const double anchor_x = -6.0 + (i % 4) * 3.6;
+            const double anchor_y = -4.0 + (i / 4) * 4.2;
+            const double phase = seconds * kAmbientBobSpeed + i * kPi / 3.0;
+            const double bob = std::sin(phase) * kAmbientBobAmplitude / tile;
+            SDL_Texture* texture = ambient_texture(false, i);
+            if (texture == nullptr) continue;
+            const double sx = origin_x + (anchor_x + 0.5 + bob) * tile;
+            const double sy = origin_y + (anchor_y + 0.9) * tile;
+            items.push_back(DrawItem{texture, sx - kDefaultTilePixels / 2.0,
+                                     sy - kCharacterPixels + 4, kDefaultTilePixels,
+                                     kCharacterPixels, anchor_y + 0.9});
+        }
+        for (int i = 0; i < kAmbientCritterCount; ++i) {
+            const double anchor_x = -5.0 + i * 1.9;
+            const double anchor_y = 3.2 + (i % 3) * 1.4;
+            const double phase = seconds * kAmbientBobSpeed * 1.4 + i;
+            const double bob = std::sin(phase) * kAmbientBobAmplitude / tile;
+            SDL_Texture* texture = ambient_texture(true, i);
+            if (texture == nullptr) continue;
+            const double sx = origin_x + (anchor_x + 0.5 + bob) * tile;
+            const double sy = origin_y + (anchor_y + 0.9) * tile;
+            items.push_back(DrawItem{texture, sx - kDefaultTilePixels / 2.0,
+                                     sy - kCharacterPixels + 10, kDefaultTilePixels,
+                                     kCharacterPixels, anchor_y + 0.9});
         }
     }
 
@@ -474,26 +708,26 @@ struct SdlRenderer::Impl {
         }
     }
 
-    void draw_entities(const WorldState& world, const Camera& camera,
-                       const std::vector<DrawItem>& items) {
-        std::vector<const DrawItem*> ordered;
-        ordered.reserve(items.size());
-        for (const DrawItem& item : items) ordered.push_back(&item);
-        std::stable_sort(ordered.begin(), ordered.end(),
-                         [](const DrawItem* left, const DrawItem* right) {
-            return left->sort_y < right->sort_y;
+    void draw_sorted_items(std::vector<DrawItem>& items) {
+        std::stable_sort(items.begin(), items.end(),
+                         [](const DrawItem& left, const DrawItem& right) {
+            return left.sort_y < right.sort_y;
         });
-        for (const DrawItem* item : ordered) {
-            const SDL_Rect dst{static_cast<int>(item->x), static_cast<int>(item->y),
-                               item->width, item->height};
-            SDL_RenderCopy(renderer, item->texture, nullptr, &dst);
+        for (const DrawItem& item : items) {
+            const SDL_Rect dst{static_cast<int>(item.x), static_cast<int>(item.y),
+                               item.width, item.height};
+            SDL_RenderCopy(renderer, item.texture, nullptr, &dst);
         }
+    }
+
+    void draw_entity_labels(const WorldState& world, const Camera& camera) {
+        // 只有服务端权威实体显示血条与 ID：装饰实体刻意不在此列。
         for (const EntityState& entity : world.entities()) {
             if (!entity.local && world.visible_ids().count(entity.id) == 0) continue;
             const double sx = camera.world_to_screen_x(entity.render_x, width);
             const double sy = camera.world_to_screen_y(entity.render_y, height);
-            const SDL_Rect bar{static_cast<int>(sx) - 14, static_cast<int>(sy) - kCharacterPixels,
-                               28, 4};
+            const SDL_Rect bar{static_cast<int>(sx) - 14,
+                               static_cast<int>(sy) - kCharacterPixels, 28, 4};
             fill_rect(bar, color(kColorHpBackground));
             fill_rect(SDL_Rect{bar.x, bar.y, static_cast<int>(bar.w * 0.85), bar.h},
                       color(kColorHpForeground));
@@ -502,6 +736,26 @@ struct SdlRenderer::Impl {
                 draw_text(static_cast<int>(sx) - 12, bar.y - 14,
                           std::to_string(entity.id), color(kColorDim), kSmallFontPointSize);
             }
+        }
+    }
+
+    void draw_fireflies(const Camera& camera, std::chrono::steady_clock::time_point now) {
+        const double seconds = std::chrono::duration<double>(now.time_since_epoch()).count();
+        const int tile = kDefaultTilePixels;
+        const double origin_x = width / 2.0 - camera.x() * tile;
+        const double origin_y = height / 2.0 - camera.y() * tile;
+        for (int i = 0; i < kFireflyCount; ++i) {
+            const double base_angle = i * kPi * 2.0 / static_cast<double>(kFireflyCount);
+            const double radius = kFireflyRadius * (0.4 + (i % 5) * 0.14);
+            const double angle = base_angle + seconds * kFireflyDriftSpeed * (i % 2 ? 1 : -1);
+            const double wx = std::cos(angle) * radius;
+            const double wy = std::sin(angle) * radius * 0.6;
+            const double blink = 0.5 + 0.5 * std::sin(seconds * 2.0 + i);
+            if (blink < 0.35) continue;
+            const int px = static_cast<int>(origin_x + (wx + 3.0) * tile);
+            const int py = static_cast<int>(origin_y + (wy - 1.0) * tile +
+                                            std::sin(seconds + i) * 6.0);
+            fill_circle(px, py, 2, color(kColorFirefly));
         }
     }
 
@@ -560,12 +814,11 @@ struct SdlRenderer::Impl {
         }
     }
 
-    void draw_minimap(const WorldState& world, const Camera& camera,
-                      const UiState& ui, int top) {
-        const SDL_Rect panel{width - kQuestPanelWidth - kHudPadding, top,
+    void draw_minimap(const WorldState& world, const Camera& camera) {
+        const SDL_Rect panel{width - kQuestPanelWidth - kHudPadding, kHudPadding + 160,
                              kQuestPanelWidth, kMinimapPanelHeight};
         round_panel(panel, color(kColorPanel), color(kColorPanelBorder));
-        panel_title(panel, "小地图 / 世界");
+        panel_title(panel, "小地图 / 曙光镇");
         const int size = kMinimapSize;
         const SDL_Rect map{panel.x + (panel.w - size) / 2, panel.y + kPanelTitleHeight + 8,
                            size, size};
@@ -580,11 +833,21 @@ struct SdlRenderer::Impl {
                 const int ty = center_tile_y + row - kMinimapWorldRadius;
                 const Terrain kind = terrain_at(tx, ty);
                 SDL_Color tile = color(kColorGrass);
-                if (kind == Terrain::Road) tile = color(kColorRoad);
+                if (kind == Terrain::Road || kind == Terrain::Plaza) tile = color(kColorStone);
                 if (kind == Terrain::Water) tile = color(kColorWater);
+                if (kind == Terrain::Bank) tile = color(kColorBank);
+                if (kind == Terrain::GrassDeep) tile = color(kColorGrassDeep);
                 fill_rect(SDL_Rect{map.x + col * cell_size, map.y + row * cell_size,
                                    cell_size, cell_size}, tile);
             }
+        }
+        // 小地图上的建筑用暖色方块标出。
+        for (const BuildingAnchor& anchor : building_layout()) {
+            const int dx = anchor.tx - center_tile_x + kMinimapWorldRadius;
+            const int dy = anchor.ty - center_tile_y + kMinimapWorldRadius;
+            if (dx < 0 || dy < 0 || dx >= cells || dy >= cells) continue;
+            fill_rect(SDL_Rect{map.x + dx * cell_size, map.y + dy * cell_size,
+                               cell_size, cell_size}, color(kColorWall));
         }
         for (const EntityState& entity : world.entities()) {
             if (!entity.local && world.visible_ids().count(entity.id) == 0) continue;
@@ -603,7 +866,6 @@ struct SdlRenderer::Impl {
                   "坐标 " + std::to_string(static_cast<std::int64_t>(camera.x())) + "," +
                       std::to_string(static_cast<std::int64_t>(camera.y())),
                   color(kColorDim), kSmallFontPointSize);
-        (void)ui;
     }
 
     void draw_hud(const WorldState& world, const Camera& camera, const UiState& ui) {
@@ -643,35 +905,55 @@ struct SdlRenderer::Impl {
         fill_circle(player.x + player.w - 16, player.y + player.h - 14, 5,
                     online ? color(kColorHpForeground) : color(kColorHit));
 
-        // 任务追踪。
+        // 顶部地区横幅：给画面一个明确的"地点"与氛围。
+        // 位置放在任务面板右侧，避免与任务/角色面板重叠。
+        const SDL_Rect banner{kHudPadding + 320 + 12 + kQuestPanelWidth + 12,
+                              kHudPadding, 300, 34};
+        round_panel(banner, SDL_Color{10, 22, 34, 205}, border);
+        draw_text(banner.x + banner.w / 2 - 42, banner.y + 8,
+                  "曙 光 镇 · 安 全区", color(kColorGold), kDefaultFontPointSize, true);
+        draw_text(banner.x + banner.w / 2 - 26, banner.y + 8 + 18,
+                  "晴  白昼", color(kColorDim), kSmallFontPointSize);
+
+        // 任务追踪：没有服务端任务时显示引导提示，避免空白面板。
         if (ui.quest_tracker_open) {
             const SDL_Rect quest{kHudPadding + 320 + 12, kHudPadding,
                                  kQuestPanelWidth, 148};
             round_panel(quest, panel, border);
             panel_title(quest, "任务追踪");
             int y = quest.y + kPanelTitleHeight + 10;
-            for (const QuestTrackerEntry& entry : ui.quests) {
-                if (y + 34 > quest.y + quest.h - 8) break;
-                const double ratio = entry.required > 0
-                                         ? static_cast<double>(entry.current) /
-                                               static_cast<double>(entry.required)
-                                         : 0.0;
-                draw_text(quest.x + 10, y,
-                          "任务 " + std::to_string(entry.quest_id) + "  " +
-                              std::to_string(entry.current) + "/" +
-                              std::to_string(entry.required),
-                          text_color, kSmallFontPointSize);
-                bar(SDL_Rect{quest.x + 10, y + 17, quest.w - 20, 6}, ratio,
-                    SDL_Color{30, 40, 52, 255}, color(kColorAccent), "");
-                y += 38;
-            }
             if (ui.quests.empty()) {
-                draw_text(quest.x + 10, y, "暂无进行中的任务", color(kColorDim),
+                draw_text(quest.x + 10, y, "新手引导", color(kColorGold),
+                          kDefaultFontPointSize, true);
+                y += 22;
+                draw_text(quest.x + 10, y, "· WASD 或点击地面移动", text_color,
                           kSmallFontPointSize);
+                y += 18;
+                draw_text(quest.x + 10, y, "· 数字键 1-8 释放技能", text_color,
+                          kSmallFontPointSize);
+                y += 18;
+                draw_text(quest.x + 10, y, "· 探索城镇与周边森林", text_color,
+                          kSmallFontPointSize);
+            } else {
+                for (const QuestTrackerEntry& entry : ui.quests) {
+                    if (y + 34 > quest.y + quest.h - 8) break;
+                    const double ratio = entry.required > 0
+                                             ? static_cast<double>(entry.current) /
+                                                   static_cast<double>(entry.required)
+                                             : 0.0;
+                    draw_text(quest.x + 10, y,
+                              "任务 " + std::to_string(entry.quest_id) + "  " +
+                                  std::to_string(entry.current) + "/" +
+                                  std::to_string(entry.required),
+                              text_color, kSmallFontPointSize);
+                    bar(SDL_Rect{quest.x + 10, y + 17, quest.w - 20, 6}, ratio,
+                        SDL_Color{30, 40, 52, 255}, color(kColorAccent), "");
+                    y += 38;
+                }
             }
         }
 
-        draw_minimap(world, camera, ui, kHudPadding + 160);
+        draw_minimap(world, camera);
 
         // 技能栏：带图标与快捷键。
         const int slot_total = kSkillSlotCount * kSkillSlotSize +
@@ -713,23 +995,28 @@ struct SdlRenderer::Impl {
                       color(kColorDim), kSmallFontPointSize, true);
         }
 
-        // 聊天面板。
+        // 聊天面板：无服务端消息时显示引导，避免空白。
         const SDL_Rect chat{kHudPadding,
                             height - kChatPanelHeight - kSkillSlotSize - kHudPadding * 3,
                             kChatPanelWidth, kChatPanelHeight};
         round_panel(chat, panel, border);
         panel_title(chat, "世界频道 [Y 输入]");
         int y = chat.y + kPanelTitleHeight + 8;
-        for (const ChatLine& line : ui.chat) {
-            if (y + 16 > chat.y + chat.h - 6) break;
-            draw_text(chat.x + 9, y, "[" + line.channel + "] ", color(kColorAccent),
-                      kSmallFontPointSize);
-            draw_text(chat.x + 62, y, line.sender + ": " + line.text, text_color,
-                      kSmallFontPointSize);
-            y += 17;
-        }
         if (ui.chat.empty()) {
-            draw_text(chat.x + 9, y, "暂无消息", color(kColorDim), kSmallFontPointSize);
+            draw_text(chat.x + 9, y, "[系统] 欢迎来到曙光镇，这里是你的起点。",
+                      color(kColorAccent), kSmallFontPointSize);
+            y += 17;
+            draw_text(chat.x + 9, y, "[提示] 与其他玩家同屏时可看到他们的走动。",
+                      color(kColorDim), kSmallFontPointSize);
+        } else {
+            for (const ChatLine& line : ui.chat) {
+                if (y + 16 > chat.y + chat.h - 6) break;
+                draw_text(chat.x + 9, y, "[" + line.channel + "] ", color(kColorAccent),
+                          kSmallFontPointSize);
+                draw_text(chat.x + 62, y, line.sender + ": " + line.text, text_color,
+                          kSmallFontPointSize);
+                y += 17;
+            }
         }
 
         // 事件日志。
@@ -744,7 +1031,7 @@ struct SdlRenderer::Impl {
 
         if (!ui.error_text.empty()) {
             const int text_w = static_cast<int>(ui.error_text.size()) * 14 + 24;
-            const SDL_Rect box{width / 2 - text_w / 2, kHudPadding + 4, text_w, 28};
+            const SDL_Rect box{width / 2 - text_w / 2, kHudPadding + 44, text_w, 28};
             round_panel(box, SDL_Color{70, 20, 24, 230}, color(kColorHit));
             draw_text(box.x + 12, box.y + 6, ui.error_text,
                       SDL_Color{255, 190, 190, 255}, kSmallFontPointSize, true);
@@ -852,11 +1139,16 @@ fw::Result<void> SdlRenderer::render(const WorldState& world, const Camera& came
     SDL_RenderClear(impl_->renderer);
     impl_->draw_terrain(camera);
 
+    const auto now = std::chrono::steady_clock::now();
     std::vector<DrawItem> items;
+    impl_->collect_buildings(camera, items);
     impl_->collect_decorations(camera, items);
+    impl_->collect_ambient(camera, now, items);
     impl_->collect_entities(world, camera, items);
-    impl_->draw_entities(world, camera, items);
-    impl_->draw_effects(world, camera, std::chrono::steady_clock::now());
+    impl_->draw_sorted_items(items);
+    impl_->draw_entity_labels(world, camera);
+    impl_->draw_fireflies(camera, now);
+    impl_->draw_effects(world, camera, now);
     impl_->draw_hud(world, camera, ui);
     SDL_RenderPresent(impl_->renderer);
     return {};

@@ -108,6 +108,56 @@ inline constexpr int kTreeDensityDivisor = 11;
 inline constexpr int kRockDensityDivisor = 13;
 inline constexpr int kFlowerDensityDivisor = 7;
 
+// ---- 场景布局（程序化城镇） ----
+// 装饰性内容全部由客户端本地按确定性规则生成，不参与网络同步、不是服务端权威实体。
+inline constexpr int kPlazaRadius = 5;
+inline constexpr int kRoadHalfWidth = 1;
+inline constexpr int kRoadLength = 26;
+inline constexpr double kRiverBaseY = 20.0;
+inline constexpr double kRiverAmplitude = 3.0;
+inline constexpr double kRiverFrequency = 0.11;
+inline constexpr double kRiverHalfWidth = 1.5;
+inline constexpr double kForestStartRadius = 17.0;
+inline constexpr double kTreeClusterScale = 0.16;
+inline constexpr double kTreeClusterThreshold = 0.42;
+// 建筑：宽高以瓦片计，纹理由 style 确定。
+inline constexpr int kBuildingTileWidthMin = 3;
+inline constexpr int kBuildingTileWidthMax = 5;
+inline constexpr int kBuildingTileHeightMin = 3;
+inline constexpr int kBuildingTileHeightMax = 4;
+inline constexpr int kBuiltStructureCount = 11;
+// 装饰性镇民与野兽：固定锚点 + 时间驱动的微小位移。
+inline constexpr int kAmbientVillagerCount = 7;
+inline constexpr int kAmbientCritterCount = 6;
+inline constexpr double kAmbientBobAmplitude = 1.6;
+inline constexpr double kAmbientBobSpeed = 1.1;
+// 氛围粒子（萤火虫）：只做视觉，不承载任何游戏状态。
+inline constexpr int kFireflyCount = 26;
+inline constexpr double kFireflyRadius = 9.0;
+inline constexpr double kFireflyDriftSpeed = 0.35;
+
+// ---- 场景配色 ----
+inline constexpr unsigned char kColorStone[] = {118, 122, 116, 255};
+inline constexpr unsigned char kColorStoneAlt[] = {132, 136, 128, 255};
+inline constexpr unsigned char kColorStoneSeam[] = {86, 90, 86, 255};
+inline constexpr unsigned char kColorPlazaBase[] = {150, 146, 132, 255};
+inline constexpr unsigned char kColorBank[] = {168, 152, 112, 255};
+inline constexpr unsigned char kColorGrassDeep[] = {32, 62, 42, 255};
+inline constexpr unsigned char kColorWall[] = {206, 190, 156, 255};
+inline constexpr unsigned char kColorWallShade[] = {168, 152, 122, 255};
+inline constexpr unsigned char kColorWallBrick[] = {186, 170, 138, 255};
+inline constexpr unsigned char kColorRoofRed[] = {152, 62, 54, 255};
+inline constexpr unsigned char kColorRoofBlue[] = {64, 92, 140, 255};
+inline constexpr unsigned char kColorRoofBrown[] = {110, 74, 52, 255};
+inline constexpr unsigned char kColorRoofTile[] = {236, 206, 178, 255};
+inline constexpr unsigned char kColorWindow[] = {255, 214, 122, 235};
+inline constexpr unsigned char kColorWindowFrame[] = {72, 48, 34, 255};
+inline constexpr unsigned char kColorDoor[] = {92, 58, 38, 255};
+inline constexpr unsigned char kColorFountain[] = {62, 132, 178, 255};
+inline constexpr unsigned char kColorFountainStone[] = {156, 160, 150, 255};
+inline constexpr unsigned char kColorFirefly[] = {224, 246, 132, 220};
+inline constexpr unsigned char kColorAmbientTint[] = {168, 168, 156, 230};
+
 // ---- 移动预测与插值 ----
 // 世界坐标单位与服务端 schema 的 target_x/target_y 一致，渲染时再乘 kDefaultTilePixels。
 inline constexpr double kDefaultMoveSpeedPerSecond = 160.0;
