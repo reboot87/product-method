@@ -102,6 +102,26 @@ target_compile_definitions(unit_game_dependencies PRIVATE SDL_MAIN_HANDLED)
 # 否则程序在进入 main 之前就静默退出（无任何错误输出，极难排查）。
 deploy_sdl2_runtime(unit_game_dependencies)
 
+# SDL2 客户端组：协议契约、移动预测、输入、会话重连、SDL 渲染与 SDL_mixer。
+add_executable(unit_game_client
+    ${TEST_COMMON_SOURCES}
+    test_game_client.cpp
+)
+target_link_libraries(unit_game_client PRIVATE game_client game_protocol framework
+                      fw_sdl2 fw_sdl2_ttf fw_sdl2_mixer)
+deploy_sdl2_runtime(unit_game_client)
+
+# 客户端端到端组：真实服务端 + 真实客户端 App，以及真实 game-client 进程。
+add_executable(unit_game_client_process
+    ${TEST_COMMON_SOURCES}
+    test_game_client_integration.cpp
+)
+target_link_libraries(unit_game_client_process PRIVATE game_client game_apps game_server
+                      game_infrastructure game_domain game_protocol framework)
+target_compile_definitions(unit_game_client_process PRIVATE
+                          GAME_CLIENT_EXECUTABLE="$<TARGET_FILE:game-client>")
+deploy_sdl2_runtime(unit_game_client_process)
+
 # 集成组：端到端集成用例。
 add_executable(unit_integration
     ${TEST_COMMON_SOURCES}
@@ -130,6 +150,8 @@ foreach(test_target
         unit_game_server
         unit_game_server_integration
         unit_game_dependencies
+        unit_game_client
+        unit_game_client_process
         unit_integration)
     # L1 并发回归需要直连 reactor 构造空回调请求（公共 API 做不到）。
     target_include_directories(${test_target} PRIVATE ../framework/src)
@@ -207,11 +229,14 @@ register_robust_test(unit_game_protocol unit_game_protocol --stdio-helper=$<TARG
 register_robust_test(unit_game_server unit_game_server --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_server_integration unit_game_server_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_dependencies unit_game_dependencies --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_client unit_game_client --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_client_process unit_game_client_process --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_integration unit_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 
 # 传输与并发组涉及真实 socket 与 16×50 压测，给足超时（含重试余量）。
 set_tests_properties(unit_transport_native unit_transport_asio PROPERTIES TIMEOUT 600)
 set_tests_properties(unit_concurrency PROPERTIES TIMEOUT 600)
+set_tests_properties(unit_game_client_process PROPERTIES TIMEOUT 180)
 
 # 短时稳定性探针：仅 Linux 编译（依赖 /proc 采样），CI stability job 在 Ubuntu 跑。
 # 不注册为 add_test，避免常规 ctest 被压测拖慢；由 tools/stability_gate.sh 驱动。

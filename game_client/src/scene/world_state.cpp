@@ -1,0 +1,352 @@
+#include "game_client/scene/world_state.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+#include "game_client/constants.hpp"
+
+namespace game::client {
+
+namespace {
+
+double number(const fw::Json& data, std::string_view key, double fallback = 0.0) {
+    return data.has(key) && data.at(key).is_number() ? data.at(key).as_double() : fallback;
+}
+
+std::uint64_t uint_number(const fw::Json& data, std::string_view key,
+                          std::uint64_t fallback = 0) {
+    return data.has(key) && data.at(key).is_number() ? data.at(key).as_uint() : fallback;
+}
+
+std::string text(const fw::Json& data, std::string_view key, std::string fallback = {}) {
+    return data.has(key) && data.at(key).is_string() ? data.at(key).as_string()
+                                                     : std::move(fallback);
+}
+
+double distance(double ax, double ay, double bx, double by) {
+    return std::hypot(bx - ax, by - ay);
+}
+
+template <class T>
+void trim_back(std::vector<T>* values, std::size_t limit) {
+    if (values->size() > limit) {
+        const auto remove_count = static_cast<typename std::vector<T>::difference_type>(
+            values->size() - limit);
+        values->erase(values->begin(), values->begin() + remove_count);
+    }
+}
+
+} // namespace
+
+WorldState::WorldState() = default;
+
+void WorldState::apply_message(const fw::SessionMessage& message) {
+    const fw::Json& data = message.data;
+    if (message.type == "session.hello_ok") {
+        ui_.tick_rate = static_cast<std::uint32_t>(uint_number(data, "tick_rate"));
+        push_log("握手完成，服务端 tick=" + std::to_string(ui_.tick_rate));
+    } else if (message.type == "session.login_result") {
+        apply_login_result(data);
+    } else if (message.type == "session.error") {
+        set_error_text(text(data, "message", "服务端错误"));
+    } else if (message.type == "move.update") {
+        apply_move_update(data);
+    } else if (message.type == "aoi.enter" || message.type == "aoi.leave") {
+        apply_aoi(message);
+    } else if (message.type == "combat.damage") {
+        apply_combat_damage(data);
+    } else if (message.type == "combat.cast_result") {
+        const bool accepted = data.has("accepted") && data.at("accepted").is_bool() &&
+                              data.at("accepted").as_bool();
+        push_log(std::string("技能释放") + (accepted ? "成功" : "失败") + ": " +
+                 text(data, "reason"));
+    } else if (message.type == "item.inventory_snapshot") {
+        apply_inventory(data);
+    } else if (message.type == "item.pickup_result") {
+        push_log(data.has("success") && data.at("success").as_bool() ? "拾取成功" : "拾取失败");
+    } else if (message.type == "quest.progress") {
+        apply_quest_progress(data);
+    } else if (message.type == "quest.complete") {
+        apply_quest_complete(data);
+    } else if (message.type == "chat.broadcast") {
+        apply_chat(data);
+    } else if (message.type == "war.score_snapshot") {
+        apply_war_score(data);
+    } else if (message.type == "war.objective_state") {
+        apply_war_objective(data);
+    } else if (message.type == "war.result") {
+        apply_war_result(data);
+    }
+}
+
+void WorldState::set_move_target(double x, double y) {
+    if (local_player_id_ == 0) return;
+    EntityState* local = find_entity(local_player_id_);
+    if (local == nullptr) return;
+    // 同一目标重复点击不产生新的预测，避免 pending 队列膨胀。
+    if (!pending_moves_.empty() &&
+        std::abs(pending_moves_.back().target_x - x) < kArrivalEpsilon &&
+        std::abs(pending_moves_.back().target_y - y) < kArrivalEpsilon) {
+        return;
+    }
+    PendingMove pending;
+    pending.target_x = x;
+    pending.target_y = y;
+    pending_moves_.push_back(pending);
+    if (pending_moves_.size() > kDefaultMaxInboxMessages) {
+        pending_moves_.erase(pending_moves_.begin());
+    }
+    local->target_x = x;
+    local->target_y = y;
+}
+
+void WorldState::note_move_sent(std::uint64_t seq) {
+    if (pending_moves_.empty()) return;
+    pending_moves_.back().seq = seq;
+    pending_moves_.back().issued_tick = ++next_local_tick_;
+}
+
+void WorldState::update(std::chrono::steady_clock::time_point now, double dt_seconds) {
+    if (dt_seconds <= 0.0) return;
+    const double capped_dt = std::min(dt_seconds, kMaxFrameDeltaMs / 1000.0);
+
+    for (EntityState& entity : entities_) {
+        const double speed = entity.local ? kDefaultMoveSpeedPerSecond
+                                          : kDefaultInterpolationSpeedPerSecond;
+        const double remaining = distance(entity.render_x, entity.render_y,
+                                          entity.target_x, entity.target_y);
+        if (remaining <= kArrivalEpsilon) {
+            entity.render_x = entity.target_x;
+            entity.render_y = entity.target_y;
+            continue;
+        }
+        const double step = std::min(remaining, speed * capped_dt);
+        const double ratio = step / remaining;
+        entity.render_x += (entity.target_x - entity.render_x) * ratio;
+        entity.render_y += (entity.target_y - entity.render_y) * ratio;
+    }
+
+    if (floating_texts_.empty()) return;
+    const auto lifetime = std::chrono::milliseconds(kFloatingTextLifetimeMs);
+    floating_texts_.erase(
+        std::remove_if(floating_texts_.begin(), floating_texts_.end(),
+                       [now, lifetime](const FloatingText& entry) {
+                           return now - entry.created_at >= lifetime;
+                       }),
+        floating_texts_.end());
+}
+
+const EntityState* WorldState::find_entity(std::uint64_t id) const {
+    const auto it = std::find_if(entities_.begin(), entities_.end(),
+                                 [id](const EntityState& entity) { return entity.id == id; });
+    return it == entities_.end() ? nullptr : &*it;
+}
+
+EntityState* WorldState::find_entity(std::uint64_t id) {
+    const auto it = std::find_if(entities_.begin(), entities_.end(),
+                                 [id](const EntityState& entity) { return entity.id == id; });
+    return it == entities_.end() ? nullptr : &*it;
+}
+
+void WorldState::set_connection_text(std::string value) {
+    ui_.connection_text = std::move(value);
+}
+
+void WorldState::set_error_text(std::string value) {
+    ui_.error_text = std::move(value);
+    push_log("错误: " + ui_.error_text);
+}
+
+void WorldState::toggle_inventory() { ui_.inventory_open = !ui_.inventory_open; }
+
+void WorldState::toggle_quest_tracker() { ui_.quest_tracker_open = !ui_.quest_tracker_open; }
+
+void WorldState::apply_login_result(const fw::Json& data) {
+    local_player_id_ = uint_number(data, "player_id");
+    ui_.player_id = local_player_id_;
+    ui_.class_id = static_cast<std::uint32_t>(uint_number(data, "class_id"));
+    ui_.level = static_cast<std::uint32_t>(uint_number(data, "level", 1));
+    ui_.experience = static_cast<std::int64_t>(number(data, "experience"));
+    ui_.silver = static_cast<std::int64_t>(number(data, "silver"));
+
+    EntityState& local = ensure_entity(local_player_id_);
+    local.local = true;
+    local.class_id = ui_.class_id;
+    local.authoritative_x = number(data, "x");
+    local.authoritative_y = number(data, "y");
+    local.render_x = local.authoritative_x;
+    local.render_y = local.authoritative_y;
+    local.target_x = local.authoritative_x;
+    local.target_y = local.authoritative_y;
+    visible_ids_.insert(local_player_id_);
+    push_log("登录成功，角色ID=" + std::to_string(local_player_id_));
+}
+
+void WorldState::apply_move_update(const fw::Json& data) {
+    const auto entity_id = uint_number(data, "entity_id");
+    const double x = number(data, "x");
+    const double y = number(data, "y");
+    const std::uint64_t tick = uint_number(data, "tick");
+    EntityState& entity = ensure_entity(entity_id);
+    entity.authoritative_x = x;
+    entity.authoritative_y = y;
+    entity.last_tick = tick;
+    ui_.last_server_tick = std::max(ui_.last_server_tick, tick);
+
+    if (!entity.local) {
+        entity.target_x = x;
+        entity.target_y = y;
+        return;
+    }
+
+    // 和解：确认 tick 之前发出的预测输入已从队列移除；
+    // 仍未被确认的输入继续按目标点推进，从而保持移动手感。
+    pending_moves_.erase(
+        std::remove_if(pending_moves_.begin(), pending_moves_.end(),
+                       [tick](const PendingMove& move) { return move.issued_tick <= tick; }),
+        pending_moves_.end());
+    if (pending_moves_.empty()) {
+        entity.target_x = x;
+        entity.target_y = y;
+    } else {
+        entity.target_x = pending_moves_.back().target_x;
+        entity.target_y = pending_moves_.back().target_y;
+    }
+}
+
+void WorldState::apply_aoi(const fw::SessionMessage& message) {
+    const fw::Json& data = message.data;
+    if (!data.has("entity_ids") || !data.at("entity_ids").is_array()) return;
+    if (message.type == "aoi.enter") {
+        for (const auto& item : data.at("entity_ids").as_array()) {
+            const auto id = item.is_number() ? item.as_uint() : 0;
+            if (id == 0 || id == local_player_id_) continue;
+            visible_ids_.insert(id);
+            if (visible_ids_.size() > kVisibleEntityHardLimit) {
+                visible_ids_.erase(visible_ids_.begin());
+            }
+            ensure_entity(id);
+        }
+    } else {
+        for (const auto& item : data.at("entity_ids").as_array()) {
+            const auto id = item.is_number() ? item.as_uint() : 0;
+            if (id == 0 || id == local_player_id_) continue;
+            visible_ids_.erase(id);
+            entities_.erase(std::remove_if(entities_.begin(), entities_.end(),
+                                           [id](const EntityState& entity) {
+                                               return entity.id == id && !entity.local;
+                                           }),
+                            entities_.end());
+        }
+    }
+}
+
+void WorldState::apply_combat_damage(const fw::Json& data) {
+    const auto target_id = uint_number(data, "target_id");
+    const auto source_id = uint_number(data, "source_id");
+    const auto damage = static_cast<std::int64_t>(number(data, "damage"));
+    const bool critical = data.has("critical") && data.at("critical").as_bool();
+    const EntityState* target = find_entity(target_id);
+    FloatingText entry;
+    entry.text = std::string(critical ? "暴击 " : "-") +
+                 (critical ? std::to_string(damage) : std::to_string(damage));
+    entry.x = target != nullptr ? target->render_x : 0.0;
+    entry.y = target != nullptr ? target->render_y : 0.0;
+    entry.created_at = std::chrono::steady_clock::now();
+    floating_texts_.push_back(std::move(entry));
+    trim_back(&floating_texts_, kDefaultMaxInboxMessages);
+    push_log("战斗: " + std::to_string(source_id) + " -> " + std::to_string(target_id) +
+             " 伤害=" + std::to_string(damage));
+}
+
+void WorldState::apply_inventory(const fw::Json& data) {
+    ui_.silver = static_cast<std::int64_t>(number(data, "silver"));
+    ui_.inventory_capacity = static_cast<std::uint32_t>(uint_number(data, "capacity"));
+    ui_.inventory_items.clear();
+    if (data.has("item_ids") && data.at("item_ids").is_array()) {
+        for (const auto& item : data.at("item_ids").as_array()) {
+            ui_.inventory_items.push_back(item.is_number() ? item.as_uint() : 0);
+        }
+    }
+    ui_.inventory_count = static_cast<std::uint32_t>(ui_.inventory_items.size());
+}
+
+void WorldState::apply_quest_progress(const fw::Json& data) {
+    QuestTrackerEntry entry;
+    entry.quest_id = static_cast<std::uint32_t>(uint_number(data, "quest_id"));
+    entry.current = static_cast<std::int64_t>(number(data, "current"));
+    entry.required = static_cast<std::int64_t>(number(data, "required"));
+    const auto it = std::find_if(ui_.quests.begin(), ui_.quests.end(),
+                                 [&entry](const QuestTrackerEntry& existing) {
+                                     return existing.quest_id == entry.quest_id;
+                                 });
+    if (it == ui_.quests.end()) {
+        ui_.quests.push_back(entry);
+    } else {
+        *it = entry;
+    }
+    trim_back(&ui_.quests, kEventLogLimit);
+}
+
+void WorldState::apply_quest_complete(const fw::Json& data) {
+    const auto quest_id = static_cast<std::uint32_t>(uint_number(data, "quest_id"));
+    ui_.experience = static_cast<std::int64_t>(number(data, "experience"));
+    ui_.silver = static_cast<std::int64_t>(number(data, "silver"));
+    ui_.level = static_cast<std::uint32_t>(uint_number(data, "level", ui_.level));
+    ui_.quests.erase(std::remove_if(ui_.quests.begin(), ui_.quests.end(),
+                                    [quest_id](const QuestTrackerEntry& entry) {
+                                        return entry.quest_id == quest_id;
+                                    }),
+                     ui_.quests.end());
+    push_log("任务完成: " + std::to_string(quest_id) + "，等级 " +
+             std::to_string(ui_.level));
+}
+
+void WorldState::apply_chat(const fw::Json& data) {
+    push_chat(text(data, "channel", "world"), text(data, "sender_name", "?"),
+              text(data, "text"));
+}
+
+void WorldState::apply_war_score(const fw::Json& data) {
+    push_log("国战: 魏=" + std::to_string(static_cast<std::int64_t>(number(data, "wei_score"))) +
+             " 蜀=" + std::to_string(static_cast<std::int64_t>(number(data, "shu_score"))) +
+             " 吴=" + std::to_string(static_cast<std::int64_t>(number(data, "wu_score"))) +
+             " 阶段=" + text(data, "phase"));
+}
+
+void WorldState::apply_war_objective(const fw::Json& data) {
+    push_log("目标点 " + std::to_string(uint_number(data, "objective_id")) + " 归属=" +
+             text(data, "owner") + " 进度=" + std::to_string(number(data, "progress")));
+}
+
+void WorldState::apply_war_result(const fw::Json& data) {
+    push_log("国战结算: 胜方=" + text(data, "winner") + " 个人贡献=" +
+             std::to_string(number(data, "personal_contribution")));
+}
+
+EntityState& WorldState::ensure_entity(std::uint64_t id) {
+    auto it = std::find_if(entities_.begin(), entities_.end(),
+                           [id](const EntityState& entity) { return entity.id == id; });
+    if (it != entities_.end()) return *it;
+    EntityState entity;
+    entity.id = id;
+    entities_.push_back(entity);
+    return entities_.back();
+}
+
+void WorldState::push_log(std::string value) {
+    ui_.event_log.push_back(std::move(value));
+    trim_back(&ui_.event_log, kEventLogLimit);
+}
+
+void WorldState::push_chat(std::string channel, std::string sender, std::string value) {
+    ChatLine line;
+    line.channel = std::move(channel);
+    line.sender = std::move(sender);
+    line.text = std::move(value);
+    ui_.chat.push_back(std::move(line));
+    trim_back(&ui_.chat, kChatHistoryLimit);
+}
+
+} // namespace game::client

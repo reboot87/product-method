@@ -5,4 +5,4 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root/third_party/vendor"
 sha256sum -c SHA256SUMS
-echo "VENDOR_OK: SDL2 2.30.12 + SQLite 3.45.2 archives verified"
+echo "VENDOR_OK: SDL2 2.30.12 + SDL_ttf 2.24.0 + SDL_mixer 2.8.0 + SQLite 3.45.2 archives verified"

@@ -103,7 +103,7 @@ public:
     // 每帧结束回调：用于统计 tick 耗时等可观测性。
     using TickObserver = std::function<void(std::uint64_t tick, std::int64_t duration_us)>;
 
-    explicit TickLoop(TickConfig config = {});
+    explicit TickLoop(const TickConfig& config = {});
 
     ~TickLoop();
 

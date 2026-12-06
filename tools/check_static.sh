@@ -4,9 +4,9 @@
 #
 # 扫描分两段，标准不同：
 #   1) framework + app_lib：既有代码，对已知的既有告警做精确抑制。
-#   2) game/（domain / protocol / infrastructure）：新增的游戏层，零抑制。
-#      此前完全不在扫描范围内，意味着新增代码不受静态分析约束——
-#      门禁必须覆盖全部自有代码，否则「静态分析全绿」只是错觉。
+#   2) game/（domain / protocol / infrastructure / server / apps）与 game_client/：
+#      新增的游戏层与客户端，零抑制。门禁必须覆盖全部自有代码，
+#      否则「静态分析全绿」只是错觉。
 #
 # 两段分开执行：既有问题不因新增扫描范围而放大，游戏层也不能借既有代码
 # 的历史问题获得豁免。
@@ -70,11 +70,15 @@ cppcheck "${common_flags[@]}" "${framework_suppressions[@]}" \
     -I framework/include -I include -I framework/src \
     framework/src framework/include include src 2>&1
 
-echo "--- 静态分析: game/ ---"
-# game/ 段不加任何抑制：新增代码必须在零告警下通过。
+echo "--- 静态分析: game/ + game_client/ ---"
+# 游戏层与客户端不加任何抑制：新增代码必须在零告警下通过。
 cppcheck "${common_flags[@]}" \
     -I framework/include \
     -I game/domain/include -I game/protocol/include -I game/infrastructure/include \
-    game/domain game/protocol game/infrastructure 2>&1
+    -I game/server/include -I game/apps/include -I game_client/include \
+    -I third_party/vendor/SDL2-2.30.12/x86_64-w64-mingw32/include/SDL2 \
+    -I third_party/vendor/SDL2_ttf-2.24.0/x86_64-w64-mingw32/include/SDL2 \
+    -I third_party/vendor/SDL2_mixer-2.8.0/x86_64-w64-mingw32/include/SDL2 \
+    game/domain game/protocol game/infrastructure game/server game/apps game_client 2>&1
 
 echo "STATIC_OK: cppcheck 无阻断项"

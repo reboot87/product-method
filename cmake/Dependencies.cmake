@@ -163,6 +163,143 @@ function(find_or_vendor_sdl2 target)
 endfunction()
 
 # ----------------------------------------------------------------------
+# SDL2_ttf / SDL2_mixer
+# ----------------------------------------------------------------------
+# 与 SDL2 本体同策略：Windows 用官方 vendor 包锁定版本，
+# Linux/macOS 用系统包；缺失即 FATAL_ERROR，不允许「没有字体/音频就静默降级」。
+function(find_or_vendor_sdl2_ttf target)
+    set(root "${CMAKE_SOURCE_DIR}/third_party/vendor/SDL2_ttf-2.24.0")
+    if(WIN32)
+        if(MSVC)
+            set(include_dir "${root}/include")
+            set(lib_dir "${root}/lib/x64")
+            set(lib_name SDL2_ttf)
+        else()
+            set(include_dir "${root}/x86_64-w64-mingw32/include/SDL2")
+            set(lib_dir "${root}/x86_64-w64-mingw32/lib")
+            set(lib_name SDL2_ttf)
+        endif()
+        if(NOT EXISTS "${include_dir}/SDL_ttf.h" OR NOT EXISTS "${lib_dir}")
+            message(FATAL_ERROR
+                "SDL2_ttf 未就绪，请运行：bash tools/prepare_vendor.sh")
+        endif()
+        add_library(${target} INTERFACE)
+        target_include_directories(${target} INTERFACE "${include_dir}")
+        target_link_directories(${target} INTERFACE "${lib_dir}")
+        target_link_libraries(${target} INTERFACE ${lib_name} fw_sdl2)
+        message(STATUS "[${PROJECT_NAME}] SDL2_ttf: vendor 化版本（${lib_dir}）")
+        return()
+    endif()
+
+    find_package(SDL2_ttf QUIET)
+    if(SDL2_ttf_FOUND)
+        add_library(${target} INTERFACE)
+        if(TARGET SDL2_ttf::SDL2_ttf)
+            target_link_libraries(${target} INTERFACE SDL2_ttf::SDL2_ttf)
+        else()
+            target_include_directories(${target} INTERFACE ${SDL2_TTF_INCLUDE_DIRS})
+            target_link_libraries(${target} INTERFACE ${SDL2_TTF_LIBRARIES})
+        endif()
+        message(STATUS "[${PROJECT_NAME}] SDL2_ttf: 系统包（FindSDL2_ttf）")
+        return()
+    endif()
+
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        include(FindPkgConfig)
+        pkg_check_modules(SDL2_TTF_PC QUIET SDL2_ttf)
+        if(SDL2_TTF_PC_FOUND)
+            add_library(${target} INTERFACE)
+            target_include_directories(${target} INTERFACE ${SDL2_TTF_PC_INCLUDE_DIRS})
+            target_link_directories(${target} INTERFACE ${SDL2_TTF_PC_LIBRARY_DIRS})
+            target_link_libraries(${target} INTERFACE ${SDL2_TTF_PC_LIBRARIES})
+            message(STATUS "[${PROJECT_NAME}] SDL2_ttf: 系统包（pkg-config）")
+            return()
+        endif()
+    endif()
+
+    find_path(SDL2_TTF_INCLUDE_DIR SDL_ttf.h PATH_SUFFIXES SDL2)
+    find_library(SDL2_TTF_LIBRARY NAMES SDL2_ttf)
+    if(NOT SDL2_TTF_INCLUDE_DIR OR NOT SDL2_TTF_LIBRARY)
+        if(APPLE)
+            set(hint "brew install sdl2_ttf")
+        else()
+            set(hint "apt-get install libsdl2-ttf-dev")
+        endif()
+        message(FATAL_ERROR "未找到 SDL2_ttf。请安装后重试：${hint}")
+    endif()
+    add_library(${target} INTERFACE)
+    target_include_directories(${target} INTERFACE ${SDL2_TTF_INCLUDE_DIR})
+    target_link_libraries(${target} INTERFACE ${SDL2_TTF_LIBRARY})
+    message(STATUS "[${PROJECT_NAME}] SDL2_ttf: 系统包（${SDL2_TTF_LIBRARY}）")
+endfunction()
+
+function(find_or_vendor_sdl2_mixer target)
+    set(root "${CMAKE_SOURCE_DIR}/third_party/vendor/SDL2_mixer-2.8.0")
+    if(WIN32)
+        if(MSVC)
+            set(include_dir "${root}/include")
+            set(lib_dir "${root}/lib/x64")
+        else()
+            set(include_dir "${root}/x86_64-w64-mingw32/include/SDL2")
+            set(lib_dir "${root}/x86_64-w64-mingw32/lib")
+        endif()
+        if(NOT EXISTS "${include_dir}/SDL_mixer.h" OR NOT EXISTS "${lib_dir}")
+            message(FATAL_ERROR
+                "SDL2_mixer 未就绪，请运行：bash tools/prepare_vendor.sh")
+        endif()
+        add_library(${target} INTERFACE)
+        target_include_directories(${target} INTERFACE "${include_dir}")
+        target_link_directories(${target} INTERFACE "${lib_dir}")
+        target_link_libraries(${target} INTERFACE SDL2_mixer fw_sdl2)
+        message(STATUS "[${PROJECT_NAME}] SDL2_mixer: vendor 化版本（${lib_dir}）")
+        return()
+    endif()
+
+    find_package(SDL2_mixer QUIET)
+    if(SDL2_mixer_FOUND)
+        add_library(${target} INTERFACE)
+        if(TARGET SDL2_mixer::SDL2_mixer)
+            target_link_libraries(${target} INTERFACE SDL2_mixer::SDL2_mixer)
+        else()
+            target_include_directories(${target} INTERFACE ${SDL2_MIXER_INCLUDE_DIRS})
+            target_link_libraries(${target} INTERFACE ${SDL2_MIXER_LIBRARIES})
+        endif()
+        message(STATUS "[${PROJECT_NAME}] SDL2_mixer: 系统包（FindSDL2_mixer）")
+        return()
+    endif()
+
+    find_package(PkgConfig QUIET)
+    if(PkgConfig_FOUND)
+        include(FindPkgConfig)
+        pkg_check_modules(SDL2_MIXER_PC QUIET SDL2_mixer)
+        if(SDL2_MIXER_PC_FOUND)
+            add_library(${target} INTERFACE)
+            target_include_directories(${target} INTERFACE ${SDL2_MIXER_PC_INCLUDE_DIRS})
+            target_link_directories(${target} INTERFACE ${SDL2_MIXER_PC_LIBRARY_DIRS})
+            target_link_libraries(${target} INTERFACE ${SDL2_MIXER_PC_LIBRARIES})
+            message(STATUS "[${PROJECT_NAME}] SDL2_mixer: 系统包（pkg-config）")
+            return()
+        endif()
+    endif()
+
+    find_path(SDL2_MIXER_INCLUDE_DIR SDL_mixer.h PATH_SUFFIXES SDL2)
+    find_library(SDL2_MIXER_LIBRARY NAMES SDL2_mixer)
+    if(NOT SDL2_MIXER_INCLUDE_DIR OR NOT SDL2_MIXER_LIBRARY)
+        if(APPLE)
+            set(hint "brew install sdl2_mixer")
+        else()
+            set(hint "apt-get install libsdl2-mixer-dev")
+        endif()
+        message(FATAL_ERROR "未找到 SDL2_mixer。请安装后重试：${hint}")
+    endif()
+    add_library(${target} INTERFACE)
+    target_include_directories(${target} INTERFACE ${SDL2_MIXER_INCLUDE_DIR})
+    target_link_libraries(${target} INTERFACE ${SDL2_MIXER_LIBRARY})
+    message(STATUS "[${PROJECT_NAME}] SDL2_mixer: 系统包（${SDL2_MIXER_LIBRARY}）")
+endfunction()
+
+# ----------------------------------------------------------------------
 # Windows 运行时 DLL 部署
 # ----------------------------------------------------------------------
 # SDL2 官方包提供的是动态库：可执行文件启动时找不到 SDL2.dll 会直接
@@ -174,23 +311,27 @@ function(deploy_sdl2_runtime target)
         return()
     endif()
 
-    set(sdl_root "${CMAKE_SOURCE_DIR}/third_party/vendor/SDL2-2.30.12")
     if(MSVC)
-        set(dll_source "${sdl_root}/lib/x64/SDL2.dll")
+        set(dll_sources
+            "${CMAKE_SOURCE_DIR}/third_party/vendor/SDL2-2.30.12/lib/x64/SDL2.dll"
+            "${CMAKE_SOURCE_DIR}/third_party/vendor/SDL2_ttf-2.24.0/lib/x64/SDL2_ttf.dll"
+            "${CMAKE_SOURCE_DIR}/third_party/vendor/SDL2_mixer-2.8.0/lib/x64/SDL2_mixer.dll")
     else()
-        # MinGW 包同样提供 SDL2.dll（位于 x86_64-w64-mingw32/bin）。
-        set(dll_source "${sdl_root}/x86_64-w64-mingw32/bin/SDL2.dll")
+        set(dll_sources
+            "${CMAKE_SOURCE_DIR}/third_party/vendor/SDL2-2.30.12/x86_64-w64-mingw32/bin/SDL2.dll"
+            "${CMAKE_SOURCE_DIR}/third_party/vendor/SDL2_ttf-2.24.0/x86_64-w64-mingw32/bin/SDL2_ttf.dll"
+            "${CMAKE_SOURCE_DIR}/third_party/vendor/SDL2_mixer-2.8.0/x86_64-w64-mingw32/bin/SDL2_mixer.dll")
     endif()
 
-    if(NOT EXISTS "${dll_source}")
-        message(WARNING
-            "SDL2 运行时 DLL 未找到：${dll_source}\n"
-            "程序将无法启动。请检查 vendor 归档是否完整解包。")
-        return()
-    endif()
-
-    add_custom_command(TARGET ${target} POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                "${dll_source}" "$<TARGET_FILE_DIR:${target}>"
-        COMMENT "部署 SDL2.dll 到 $<TARGET_FILE_DIR:${target}>")
+    foreach(dll_source IN LISTS dll_sources)
+        if(NOT EXISTS "${dll_source}")
+            message(FATAL_ERROR
+                "SDL2 运行时 DLL 缺失：${dll_source}\n"
+                "程序将无法启动。请运行：bash tools/prepare_vendor.sh")
+        endif()
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                    "${dll_source}" "$<TARGET_FILE_DIR:${target}>"
+            COMMENT "部署 SDL 运行时 DLL 到 $<TARGET_FILE_DIR:${target}>")
+    endforeach()
 endfunction()

@@ -17,7 +17,7 @@ std::int64_t nanosPerTick(std::uint32_t ticks_per_second) {
 
 } // namespace
 
-TickLoop::TickLoop(TickConfig config) : config_(config) {
+TickLoop::TickLoop(const TickConfig& config) : config_(config) {
     if (config_.ticks_per_second == 0) config_.ticks_per_second = 1;
 }
 

@@ -100,6 +100,34 @@ apply_sanitizers(game_protocol)
 # （技术方案第 1 条决策：三平台都必须能构建客户端）。
 add_vendor_sqlite(fw_sqlite)
 find_or_vendor_sdl2(fw_sdl2)
+find_or_vendor_sdl2_ttf(fw_sdl2_ttf)
+find_or_vendor_sdl2_mixer(fw_sdl2_mixer)
+
+# ============ game_client：SDL2 完整客户端 ============
+# 只依赖 framework 与 game_protocol，不引入服务端领域实现。
+# 渲染/音频/输入均通过接口注入，Null 实现用于无显示器 CI。
+add_library(game_client STATIC
+    game_client/src/net/game_session.cpp
+    game_client/src/scene/world_state.cpp
+    game_client/src/input/input_state.cpp
+    game_client/src/render/renderer.cpp
+    game_client/src/audio/audio_system.cpp
+    game_client/src/apps/game_client_app.cpp
+)
+target_include_directories(game_client PUBLIC game_client/include)
+target_link_libraries(game_client PUBLIC framework game_protocol fw_sdl2 fw_sdl2_ttf fw_sdl2_mixer)
+target_compile_definitions(game_client PUBLIC SDL_MAIN_HANDLED)
+if(WIN32)
+    target_compile_definitions(game_client PRIVATE _WIN32_WINNT=0x0A00)
+endif()
+apply_project_warnings(game_client)
+apply_sanitizers(game_client)
+
+add_executable(game-client game_client/src/apps/game_client_main.cpp)
+target_link_libraries(game-client PRIVATE game_client)
+apply_project_warnings(game-client)
+apply_sanitizers(game-client)
+deploy_sdl2_runtime(game-client)
 
 # ============ game_domain：游戏领域模型（纯逻辑，禁止任何 IO 依赖） ============
 # 依赖方向由 tools/check_architecture.sh 强制：不得包含 framework/net、SDL、IO 头。

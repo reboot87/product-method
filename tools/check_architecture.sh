@@ -51,8 +51,12 @@ check_forbidden "game/domain" "$io_forbidden" "IO/网络/渲染层"
 protocol_forbidden="$io_forbidden|game/domain/"
 check_forbidden "game/protocol" "$protocol_forbidden" "IO/网络/渲染层或 game/domain"
 
+# 客户端只允许 framework + game/protocol + game_client，不得反向依赖服务端实现。
+client_forbidden='game/domain/|game/server/|game/apps/|game/infrastructure/'
+check_forbidden "game_client" "$client_forbidden" "服务端实现层"
+
 if [ "$violations" -gt 0 ]; then
     echo "架构检查失败：$violations 个文件违规" >&2
     exit 1
 fi
-echo "ARCH_OK: game/domain 与 game/protocol 依赖方向正确"
+echo "ARCH_OK: game/domain、game/protocol 与 game_client 依赖方向正确"

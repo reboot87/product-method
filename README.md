@@ -143,6 +143,8 @@ include/app/          所有头文件，按层分目录
 src/                  实现文件，与 include 一一对应
 apps/                 组合根：cli_main.cpp / server_main.cpp
 game/                 游戏层（domain 纯逻辑 / protocol 协议契约 / infrastructure 配置与存储）
+game_client/          SDL2 客户端（net / scene / render / input / audio / ui / apps）
+assets/fonts/         客户端 SDL_ttf 字体与许可证
 config/game/          游戏配置表（职业、技能、装备、成长、战斗、国战）
 config/protocol/      协议契约黄金文件（生成物，勿手工编辑）
 docs/                 协议契约文档与架构决策记录（ADR）
@@ -167,6 +169,7 @@ third_party/vendor/   SDL2 / SQLite 锁定版本归档（SHA256 校验，构建�
 | `game/server/` | 逻辑帧循环、会话注册表、消息分发、AOI 广播、审计日志、指标、运维端点 | 依赖 protocol 与 domain，不做 IO |
 | `game/infrastructure/` | 配置表加载与导出、SQLite 仓储 | 依赖 domain 与 server 的接口 |
 | `game/apps/` | 组合根：唯一同时看见领域、传输与持久化的地方 | 装配全部层次 |
+| `game_client/` | SDL2 客户端：会话重连、场景预测/插值、输入、音频、UI | 只依赖 framework + game_protocol，不碰服务端实现 |
 
 依赖方向由 `tools/check_architecture.sh` 强制，游戏数值硬编码由
 `tools/check_hardcoded_numbers.sh` 拦截。
@@ -181,6 +184,25 @@ third_party/vendor/   SDL2 / SQLite 锁定版本归档（SHA256 校验，构建�
     --db game.db \
     --ops   tcp://127.0.0.1:9090     # /healthz /readyz /metrics
 ```
+
+**客户端**：`game-client` 是完整 SDL2 客户端，包含窗口/渲染、点地寻路与
+键盘/手柄输入、内存合成音效与 BGM、技能栏/背包/任务追踪 UI、断线重连与登录态恢复：
+
+```bash
+./build/release/bin/game-server --listen tcp://127.0.0.1:8080 --config config/game --db game.db
+./build/release/bin/game-client --endpoint tcp://127.0.0.1:8080 --account hero --token dev
+```
+
+CI/无显示器环境可跑真实客户端进程自测（连接真实服务端完成握手→登录→移动）：
+
+```bash
+SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+  ./build/release/bin/game-client --headless --self-test --frames 1200 \
+  --endpoint tcp://127.0.0.1:8080 --account smoke --token dev
+```
+
+操作：WASD / 方向键移动，鼠标左键点地寻路，`1`–`8` 释放技能，`I` 开关背包，
+`Q` 开关任务追踪，`Y` 输入聊天，`Esc` 退出。
 
 架构决策见 `docs/adr/`，协议契约见 `docs/PROTOCOL.md`。
 
@@ -203,11 +225,15 @@ cmake --build build/release
 | 依赖 | Windows | Linux / macOS |
 |------|---------|---------------|
 | SDL2 | vendor 化官方包（MSVC 用 VC 包，MinGW 用 mingw 包，各用各的） | 系统包（`libsdl2-dev` / `brew install sdl2`） |
+| SDL2_ttf | vendor 化官方包 2.24.0（同上，分 MSVC / MinGW） | 系统包（`libsdl2-ttf-dev` / `brew install sdl2_ttf`） |
+| SDL2_mixer | vendor 化官方包 2.8.0（同上，分 MSVC / MinGW） | 系统包（`libsdl2-mixer-dev` / `brew install sdl2_mixer`） |
 | SQLite | vendor amalgamation（C 编译，静态库） | 同左（三平台行为一致） |
 
 依赖缺失一律**构建失败**并给出安装命令，不静默降级。
-Windows 上构建会自动把 `SDL2.dll` 复制到可执行文件同目录——
-否则进程会在进入 `main` 之前静默退出，没有任何错误输出。
+Windows 上构建会自动把 `SDL2.dll`、`SDL2_ttf.dll`、`SDL2_mixer.dll`
+复制到可执行文件同目录——否则进程会在进入 `main` 之前静默退出，没有任何错误输出。
+字体使用随仓库分发的 DejaVu Sans（许可证见 `assets/fonts/DEJAVU_LICENSE.txt`）；
+缺失时客户端明确报错，不使用系统字体兜底。
 
 ```bash
 bash tools/prepare_vendor.sh   # 从哈希锁定的归档解包依赖（幂等）

@@ -45,11 +45,11 @@ jobs:
       # Linux/macOS 用系统包。缺失必须让构建失败，不接受降级。
       - name: Install SDL2 (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-ttf-dev libsdl2-mixer-dev libsdl2-ttf-dev libsdl2-mixer-dev
 
       - name: Install SDL2 (macOS)
         if: runner.os == 'macOS'
-        run: brew install sdl2
+        run: brew install sdl2 sdl2_ttf sdl2_mixer
 
       - name: Install Ninja (Linux)
         if: runner.os == 'Linux'
@@ -146,7 +146,7 @@ jobs:
         run: bash tools/prepare_vendor.sh
 
       - name: Install SDL2 (Linux)
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-ttf-dev libsdl2-mixer-dev
 
       - name: Configure (Debug + ASan/UBSan)
         run: cmake --preset dev
@@ -171,7 +171,7 @@ jobs:
         run: bash tools/prepare_vendor.sh
 
       - name: Install SDL2 (Linux)
-        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev libsdl2-ttf-dev libsdl2-mixer-dev
 
       - name: Configure
         run: cmake --preset release

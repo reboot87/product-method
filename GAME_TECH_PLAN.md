@@ -196,7 +196,7 @@ docs/adr/                   架构决策记录
 4. ✅ **领域模型**：5 职业、装备、战斗、经验、任务、国战规则，纯逻辑 + 高覆盖单测。
 5. ✅ **协议与配置**：消息 schema、版本化、配置导出与校验工具。
 6. ✅ **服务端**：组合根、逻辑帧、AOI、SQLite 仓储、审计、可观测性、五条主链路。
-7. ⬜ **客户端**：完整 SDL2 客户端（渲染/输入/音频/UI/网络重连），与服务端契约测试打通。
+7. ✅ **客户端**：完整 SDL2 客户端（渲染/输入/音频/UI/网络重连），与服务端契约测试打通。
 8. ⬜ **容量与安全**：500 人同屏容量测试、混沌测试、速率限制与输入校验验证。
 9. ⬜ **运维交付**：Docker 镜像、部署/回滚脚本、备份恢复演练、运维手册与 ADR。
 
@@ -257,6 +257,36 @@ docs/adr/                   架构决策记录
 | 组合根 | `game/apps/game_server.{hpp,cpp}` | 唯一同时看见领域、传输与持久化的地方；`game-server` 可执行文件 |
 | 服务端测试 | `tests/test_game_server.cpp`、`tests/test_game_server_observability.cpp` | 逻辑帧、会话、限流、校验、AOI、审计、指标、运维端点 |
 | 端到端测试 | `tests/test_game_server_integration.cpp` | 真实启动服务端，走完连接→登录→移动→广播→断线 |
+
+### 8.3 第 7 步交付明细（SDL2 客户端）
+
+| 交付物 | 位置 | 说明 |
+|--------|------|------|
+| 游戏会话 | `game_client/net/game_session.{hpp,cpp}` | 握手、登录、心跳、指数退避重连、登录态恢复；网络回调只入队不碰场景 |
+| 消息队列 | `game_client/net/message_queue.hpp` | 有上限的线程安全邮箱，超限丢弃最旧消息，避免卡帧后消费陈旧快照 |
+| 场景状态 | `game_client/scene/world_state.{hpp,cpp}` | 服务端快照 + 本地预测 + 和解 + 渲染插值；AOI/战斗/背包/任务/聊天/国战聚合 |
+| 视口 | `game_client/scene/camera.hpp` | 世界坐标与屏幕坐标单向换算，点地寻路不靠猜测 |
+| SDL2 渲染 | `game_client/render/renderer.{hpp,cpp}` | 窗口/渲染器、纹理缓存、按纹理排序的精灵批处理、网格、视口跟随、飘字 |
+| 输入 | `game_client/input/input_state.{hpp,cpp}` | 键盘/WASD、鼠标点地、1–8 技能栏、手柄轴与按键、聊天输入 |
+| 音频 | `game_client/audio/audio_system.{hpp,cpp}` | SDL_mixer 必需依赖；内存合成音效与 BGM，无外部素材；缺设备可通过 `--no-audio` 显式关闭 |
+| UI | 渲染器内即时模式绘制 | 血条、等级/经验/银两、技能栏、背包、任务追踪、聊天与事件日志 |
+| 组合根 | `game_client/apps/game_client_app.{hpp,cpp}` | 统一 render loop；渲染/音频/会话工厂可注入，Null 实现供无头 CI 使用 |
+| 可执行入口 | `game_client/src/apps/game_client_main.cpp` | `game-client`；`--headless --self-test` 供真实进程端到端验证 |
+| 客户端测试 | `tests/test_game_client.cpp` | 协议载荷契约、预测/和解、AOI、UI 聚合、输入、重连、SDL/SDL_mixer 真实初始化 |
+| 端到端测试 | `tests/test_game_client_integration.cpp` | 真实服务端 + 客户端 App 登录/移动/断线重连；真实 `game-client` 进程冒烟 |
+
+客户端关键约束：
+
+- **依赖缺失即失败**：SDL2_ttf 与 SDL_mixer 和 SDL2 本体一样 vendor 化锁定版本；
+  Linux/macOS 用系统包，缺失时构建失败，不静默降级为无字体/无音频客户端。
+- **网络回调不改场景**：服务端推送先进队列，渲染帧统一消费；
+  `GameSession` 的断开回调只置状态，旧会话移到下一帧回收，避免在 I/O 线程 join 自己。
+- **服务端权威**：客户端点地/键盘只生成目标点意图；预测位置仅用于画面平滑，
+  权威坐标以 `move.update` 和解为准。
+- **进程级验收**：`game-client --headless --self-test` 必须连真实服务端完成
+  握手、登录、移动三条服务端可观测消息，CI 以服务端处理计数断言，不依赖日志文本。
+- **握手补齐**：第 7 步为服务端补上 `session.hello → session.hello_ok` 的版本协商，
+  不兼容版本明确返回 `session.error`，不允许带错语义进入业务消息。
 
 服务端关键约束：
 

@@ -3,4 +3,8 @@
 # Never edit hashes without updating the corresponding dependency version.
 dddafbf0705a8cbe1f97c69680886ce147ed4d38f1d04e03523681298e081b0f  packages/SDL2-devel-2.30.12-mingw.tar.gz
 1ca980f9964fb44cf94be235c9818fa1dc8e3f76b08096d751b2d689e5e37d02  packages/SDL2-devel-2.30.12-VC.zip
+3a09e0a967ad53eca3ff2701de4d0df3369c0368739a1088a78d9d74908ef2c3  packages/SDL2_ttf-devel-2.24.0-mingw.tar.gz
+2dea8ea01e04756ead27e196a681034ed71342562a75b512ea279fcdfde83307  packages/SDL2_ttf-devel-2.24.0-VC.zip
+4f426c9f0863707a1315333c7e41e0b56099fa412d26a27756ad8fa4ef0240ae  packages/SDL2_mixer-devel-2.8.0-mingw.tar.gz
+47a5713937f8d8b903a9c5555fef3ec73a793ef95abdd078773fc11fcb00ec8a  packages/SDL2_mixer-devel-2.8.0-VC.zip
 65230414820d43a6d1445d1d98cfe57e8eb9f7ac0d6a96ad6932e0647cce51db  packages/sqlite-amalgamation-3450200.zip

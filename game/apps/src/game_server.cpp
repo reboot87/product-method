@@ -158,7 +158,7 @@ fw::Result<void> GameServer::start() {
             std::lock_guard<std::mutex> lock(sessions_map_mutex_);
             live_sessions_.erase(session_id);
         },
-        [](std::string reason) {
+        [](const std::string& reason) {
             std::fprintf(stderr, "[game-server] 监听错误: %s\n", reason.c_str());
         });
 
@@ -257,6 +257,35 @@ std::uint64_t GameServer::handled_messages() const {
 }
 
 void GameServer::bindHandlers() {
+    // 握手：版本不兼容时明确拒绝，不允许客户端带着错误语义进入业务消息。
+    dispatcher_.register_handler(
+        "session.hello", [this](DispatchContext& ctx, const fw::Json& payload,
+                                DispatchOutcome* outcome) {
+            const auto major = static_cast<std::uint16_t>(
+                payload.at("version_major").as_uint());
+            const auto minor = static_cast<std::uint16_t>(
+                payload.at("version_minor").as_uint());
+            const protocol::ProtocolVersion client_version{major, minor};
+            if (!protocol::isCompatible(client_version, protocol::kProtocolVersion)) {
+                fw::Json error = fw::Json::Object{};
+                error["code"] = fw::Json(static_cast<double>(game::server::kProtocolErrorCode));
+                error["message"] = fw::Json("协议版本不兼容，服务端要求 " +
+                                            protocol::describeVersion(protocol::kProtocolVersion));
+                ctx.reply("session.error", error);
+                *outcome = DispatchOutcome::Rejected;
+                return;
+            }
+
+            fw::Json reply = fw::Json::Object{};
+            reply["version_major"] =
+                fw::Json(static_cast<double>(protocol::kProtocolVersion.major));
+            reply["version_minor"] =
+                fw::Json(static_cast<double>(protocol::kProtocolVersion.minor));
+            reply["tick_rate"] = fw::Json(static_cast<double>(config_.ticks_per_second));
+            ctx.reply("session.hello_ok", reply);
+            *outcome = DispatchOutcome::Ok;
+        });
+
     // 登录：校验账号格式，绑定登录态，回复角色快照。
     dispatcher_.register_handler(
         "session.login", [this](DispatchContext& ctx, const fw::Json& payload,

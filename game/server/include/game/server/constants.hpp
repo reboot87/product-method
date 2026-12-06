@@ -50,6 +50,9 @@ inline constexpr int kHttpNotFound = 404;
 inline constexpr int kHttpMethodNotAllowed = 405;
 inline constexpr int kHttpServiceUnavailable = 503;
 
+// 协议错误码：握手版本不兼容等协议层拒绝，走 session.error 返回。
+inline constexpr std::uint32_t kProtocolErrorCode = 1;
+
 // ---- 指标定义：直方图桶边界 ----
 //
 // 桶边界属于「指标定义」而非服务端运行参数，但同样不该以裸数字
