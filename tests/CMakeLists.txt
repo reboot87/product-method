@@ -37,6 +37,15 @@ add_executable(unit_session
 )
 target_link_libraries(unit_session PRIVATE app_lib framework)
 
+# 服务端会话组：accept、主动推送、断开检测、连接上限。
+# 与客户端会话分开：服务端推送通道缺失则整个游戏服务端无法工作，
+# 故障必须能独立定位。
+add_executable(unit_session_server
+    ${TEST_COMMON_SOURCES}
+    test_session_server.cpp
+)
+target_link_libraries(unit_session_server PRIVATE app_lib framework)
+
 # 并发组：L1 并发回归（16×50 压测、资源采样）。
 add_executable(unit_concurrency
     ${TEST_COMMON_SOURCES}
@@ -95,6 +104,7 @@ foreach(test_target
         unit_core
         unit_transport
         unit_session
+        unit_session_server
         unit_concurrency
         unit_game_domain
         unit_game_config
@@ -162,6 +172,8 @@ foreach(backend native asio)
         set(backend_arg --net-backend=native)
     endif()
     register_robust_test(unit_transport_${backend} unit_transport
+                         ${backend_arg} --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+    register_robust_test(unit_session_server_${backend} unit_session_server
                          ${backend_arg} --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
     register_robust_test(unit_session_${backend} unit_session
                          ${backend_arg} --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)

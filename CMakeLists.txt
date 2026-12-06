@@ -53,6 +53,7 @@ add_library(framework STATIC
     framework/src/framework/net/transport_memory.cpp
     framework/src/framework/net/transport_stdio.cpp
     framework/src/framework/net/session.cpp
+    framework/src/framework/net/session_server.cpp
     framework/src/framework/sdk/api_client.cpp
     framework/src/framework/app/application.cpp
 )
