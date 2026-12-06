@@ -29,6 +29,30 @@ void configureHeadlessDriverIfNeeded() {
     }
 }
 
+// 执行一条 SQL，并管理错误消息的生命周期。
+//
+// sqlite3_exec 失败时会把错误消息分配出来交给 errmsg 参数，
+// 该内存由 SQLite 的分配器管理，必须用 sqlite3_free 释放。
+// 直接忽略或用 new/delete 释放都是错的，会在 ASan 下报泄漏。
+// 本封装统一处理，避免每个用例各写一遍而漏掉。
+bool execSql(sqlite3* db, const char* sql, std::string* error = nullptr) {
+    char* raw = nullptr;
+    const int rc = sqlite3_exec(db, sql, nullptr, nullptr, &raw);
+    if (rc != SQLITE_OK) {
+        if (error != nullptr) {
+            *error = raw != nullptr ? raw : "unknown sqlite error";
+        }
+        if (raw != nullptr) {
+            sqlite3_free(raw);
+        }
+        return false;
+    }
+    if (raw != nullptr) {
+        sqlite3_free(raw);
+    }
+    return true;
+}
+
 } // namespace
 
 TEST(sdl2_reports_expected_version) {
@@ -130,10 +154,7 @@ TEST(sqlite_uses_wal_journal_mode) {
     sqlite3* db = nullptr;
     ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
 
-    char* error = nullptr;
-    const int rc = sqlite3_exec(db, "PRAGMA journal_mode=WAL;", nullptr, nullptr, &error);
-    ASSERT_EQ(rc, SQLITE_OK);
-    ASSERT_TRUE(error == nullptr);
+    ASSERT_TRUE(execSql(db, "PRAGMA journal_mode=WAL;"));
 
     // 读回当前 journal mode：内存库会回落到 memory，
     // 但语句本身必须成功执行（WAL 在文件库上才真正生效）。
@@ -154,17 +175,8 @@ TEST(sqlite_creates_table_and_round_trips_data) {
     sqlite3* db = nullptr;
     ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
 
-    char* error = nullptr;
-    ASSERT_EQ(sqlite3_exec(db,
-                            "CREATE TABLE probe (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
-                            nullptr, nullptr, &error),
-              SQLITE_OK);
-    ASSERT_TRUE(error == nullptr);
-
-    ASSERT_EQ(sqlite3_exec(db, "INSERT INTO probe (name) VALUES ('alpha'), ('beta');",
-                            nullptr, nullptr, &error),
-              SQLITE_OK);
-    ASSERT_TRUE(error == nullptr);
+    ASSERT_TRUE(execSql(db, "CREATE TABLE probe (id INTEGER PRIMARY KEY, name TEXT NOT NULL);"));
+    ASSERT_TRUE(execSql(db, "INSERT INTO probe (name) VALUES ('alpha'), ('beta');"));
 
     sqlite3_stmt* stmt = nullptr;
     ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM probe;", -1, &stmt, nullptr),
@@ -181,19 +193,13 @@ TEST(sqlite_transaction_rolls_back_on_failure) {
     sqlite3* db = nullptr;
     ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
 
-    char* error = nullptr;
-    ASSERT_EQ(sqlite3_exec(db, "CREATE TABLE tx (id INTEGER PRIMARY KEY);", nullptr, nullptr,
-                            &error),
-              SQLITE_OK);
+    ASSERT_TRUE(execSql(db, "CREATE TABLE tx (id INTEGER PRIMARY KEY);"));
 
-    ASSERT_EQ(sqlite3_exec(db, "BEGIN;", nullptr, nullptr, &error), SQLITE_OK);
-    ASSERT_EQ(sqlite3_exec(db, "INSERT INTO tx (id) VALUES (1);", nullptr, nullptr, &error),
-              SQLITE_OK);
+    ASSERT_TRUE(execSql(db, "BEGIN;"));
+    ASSERT_TRUE(execSql(db, "INSERT INTO tx (id) VALUES (1);"));
     // 重复主键触发约束失败。
-    const int fail_rc = sqlite3_exec(db, "INSERT INTO tx (id) VALUES (1);", nullptr, nullptr,
-                                      &error);
-    ASSERT_TRUE(fail_rc != SQLITE_OK);
-    ASSERT_EQ(sqlite3_exec(db, "ROLLBACK;", nullptr, nullptr, &error), SQLITE_OK);
+    ASSERT_TRUE(!execSql(db, "INSERT INTO tx (id) VALUES (1);"));
+    ASSERT_TRUE(execSql(db, "ROLLBACK;"));
 
     sqlite3_stmt* stmt = nullptr;
     ASSERT_EQ(sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM tx;", -1, &stmt, nullptr),
@@ -211,19 +217,15 @@ TEST(sqlite_rejects_constraint_violation) {
     sqlite3* db = nullptr;
     ASSERT_EQ(sqlite3_open(":memory:", &db), SQLITE_OK);
 
-    char* error = nullptr;
-    ASSERT_EQ(sqlite3_exec(db,
-                            "PRAGMA foreign_keys=ON;"
-                            "CREATE TABLE parent (id INTEGER PRIMARY KEY);"
-                            "CREATE TABLE child (id INTEGER PRIMARY KEY, "
-                            "parent_id INTEGER REFERENCES parent(id));",
-                            nullptr, nullptr, &error),
-              SQLITE_OK);
-    ASSERT_TRUE(error == nullptr);
+    ASSERT_TRUE(execSql(db,
+                         "PRAGMA foreign_keys=ON;"
+                         "CREATE TABLE parent (id INTEGER PRIMARY KEY);"
+                         "CREATE TABLE child (id INTEGER PRIMARY KEY, "
+                         "parent_id INTEGER REFERENCES parent(id));"));
 
-    const int rc = sqlite3_exec(db, "INSERT INTO child (parent_id) VALUES (999);", nullptr,
-                                nullptr, &error);
-    ASSERT_TRUE(rc != SQLITE_OK);
+    std::string error;
+    ASSERT_TRUE(!execSql(db, "INSERT INTO child (parent_id) VALUES (999);", &error));
+    ASSERT_TRUE(!error.empty());
 
     sqlite3_close(db);
 }
@@ -237,16 +239,12 @@ TEST(sqlite_handles_concurrent_readers_on_shared_cache) {
     sqlite3* writer = nullptr;
     ASSERT_EQ(sqlite3_open(path.c_str(), &writer), SQLITE_OK);
 
-    char* error = nullptr;
-    ASSERT_EQ(sqlite3_exec(writer, "CREATE TABLE t (id INTEGER);", nullptr, nullptr, &error),
-              SQLITE_OK);
+    ASSERT_TRUE(execSql(writer, "CREATE TABLE t (id INTEGER);"));
 
     sqlite3* reader = nullptr;
     ASSERT_EQ(sqlite3_open(path.c_str(), &reader), SQLITE_OK);
 
-    ASSERT_EQ(sqlite3_exec(writer, "BEGIN; INSERT INTO t VALUES (1); COMMIT;", nullptr,
-                            nullptr, &error),
-              SQLITE_OK);
+    ASSERT_TRUE(execSql(writer, "BEGIN; INSERT INTO t VALUES (1); COMMIT;"));
 
     sqlite3_stmt* stmt = nullptr;
     ASSERT_EQ(sqlite3_prepare_v2(reader, "SELECT COUNT(*) FROM t;", -1, &stmt, nullptr),
