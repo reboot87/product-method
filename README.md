@@ -232,8 +232,10 @@ cmake --build build/release
 依赖缺失一律**构建失败**并给出安装命令，不静默降级。
 Windows 上构建会自动把 `SDL2.dll`、`SDL2_ttf.dll`、`SDL2_mixer.dll`
 复制到可执行文件同目录——否则进程会在进入 `main` 之前静默退出，没有任何错误输出。
-字体使用随仓库分发的 DejaVu Sans（许可证见 `assets/fonts/DEJAVU_LICENSE.txt`）；
-缺失时客户端明确报错，不使用系统字体兜底。
+字体优先使用随仓库分发的 Noto Sans SC 常用汉字子集
+（`assets/fonts/NotoSansSC-Subset.otf`，许可证见 `assets/fonts/OFL_NOTO.txt`），
+覆盖 GB2312 汉字与 ASCII，保证事件日志、错误提示、聊天中的中文不会变成方块；
+DejaVu Sans 仅作缺文件时的兼容回退。字体缺失时客户端明确报错，不使用系统字体兜底。
 
 ```bash
 bash tools/prepare_vendor.sh   # 从哈希锁定的归档解包依赖（幂等）

@@ -44,15 +44,20 @@ int int_argument(int argc, char** argv, const std::string& name, int fallback) {
 std::string locate_font(const std::string& explicit_path) {
     if (!explicit_path.empty()) return explicit_path;
     namespace fs = std::filesystem;
-    const fs::path relative = fs::path("assets") / "fonts" / "DejaVuSans.ttf";
+    // 优先使用中文字体：事件日志、错误提示、聊天内容都可能是中文。
+    // DejaVu 不含 CJK 字形，回退到它时中文会变成方块。
+    const fs::path preferred = fs::path("assets") / "fonts" / "NotoSansSC-Subset.otf";
+    const fs::path fallback = fs::path("assets") / "fonts" / "DejaVuSans.ttf";
     fs::path current = fs::current_path();
     for (int i = 0; i < 8; ++i) {
-        const fs::path candidate = current / relative;
-        if (fs::exists(candidate)) return candidate.string();
+        for (const auto& relative : {preferred, fallback}) {
+            const fs::path candidate = current / relative;
+            if (fs::exists(candidate)) return candidate.string();
+        }
         if (!current.has_parent_path() || current.parent_path() == current) break;
         current = current.parent_path();
     }
-    return relative.string();
+    return preferred.string();
 }
 
 void usage() {
