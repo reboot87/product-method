@@ -40,7 +40,19 @@ inline constexpr int kDefaultWindowHeight = 640;
 inline constexpr int kDefaultTilePixels = 32;
 inline constexpr int kDefaultFontPointSize = 16;
 inline constexpr int kSmallFontPointSize = 12;
+inline constexpr int kTitleFontPointSize = 22;
+inline constexpr int kHugeFontPointSize = 30;
 inline constexpr std::string_view kDefaultFontPath = "assets/fonts/DejaVuSans.ttf";
+
+// ---- 程序化美术尺寸 ----
+inline constexpr int kCharacterPixels = 40;
+inline constexpr int kTreePixels = 48;
+inline constexpr int kRockPixels = 26;
+inline constexpr int kMinimapSize = 160;
+inline constexpr int kMinimapWorldRadius = 14;
+inline constexpr int kPanelCornerRadius = 8;
+inline constexpr int kPanelTitleHeight = 22;
+inline constexpr int kTextureCacheLimit = 2048;
 
 // ---- 颜色（SDL RGBA） ----
 inline constexpr unsigned char kColorBackground[] = {18, 22, 30, 255};
@@ -53,6 +65,48 @@ inline constexpr unsigned char kColorPanel[] = {12, 16, 24, 210};
 inline constexpr unsigned char kColorAccent[] = {80, 150, 230, 255};
 inline constexpr unsigned char kColorHpBackground[] = {90, 30, 35, 255};
 inline constexpr unsigned char kColorHpForeground[] = {70, 205, 110, 255};
+
+// ---- 程序化美术配色 ----
+// 地形：草地/道路/水域
+inline constexpr unsigned char kColorGrass[] = {46, 78, 54, 255};
+inline constexpr unsigned char kColorGrassAlt[] = {52, 88, 60, 255};
+inline constexpr unsigned char kColorGrassBlade[] = {72, 118, 78, 255};
+inline constexpr unsigned char kColorRoad[] = {124, 106, 82, 255};
+inline constexpr unsigned char kColorRoadAlt[] = {138, 118, 92, 255};
+inline constexpr unsigned char kColorWater[] = {44, 96, 146, 255};
+inline constexpr unsigned char kColorWaterAlt[] = {56, 116, 170, 255};
+inline constexpr unsigned char kColorWaterFoam[] = {130, 190, 220, 255};
+// 装饰：树/岩石/花朵
+inline constexpr unsigned char kColorTrunk[] = {86, 62, 40, 255};
+inline constexpr unsigned char kColorLeaves[] = {54, 112, 62, 255};
+inline constexpr unsigned char kColorLeavesLight[] = {76, 146, 78, 255};
+inline constexpr unsigned char kColorRock[] = {110, 116, 124, 255};
+inline constexpr unsigned char kColorRockLight[] = {146, 152, 160, 255};
+inline constexpr unsigned char kColorFlower[] = {226, 138, 188, 255};
+inline constexpr unsigned char kColorFlowerGold[] = {240, 206, 110, 255};
+// 角色：职业服色与轮廓
+inline constexpr unsigned char kColorSkin[] = {238, 202, 170, 255};
+inline constexpr unsigned char kColorOutline[] = {16, 20, 26, 255};
+inline constexpr unsigned char kColorShadow[] = {8, 12, 18, 96};
+inline constexpr unsigned char kColorWeapon[] = {200, 210, 222, 255};
+// 特效与 HUD
+inline constexpr unsigned char kColorGlowLocal[] = {110, 220, 255, 120};
+inline constexpr unsigned char kColorCast[] = {255, 220, 120, 220};
+inline constexpr unsigned char kColorHit[] = {255, 110, 90, 230};
+inline constexpr unsigned char kColorGold[] = {240, 200, 96, 255};
+inline constexpr unsigned char kColorPanelBorder[] = {70, 110, 150, 255};
+inline constexpr unsigned char kColorPanelHeader[] = {30, 54, 78, 235};
+inline constexpr unsigned char kColorExp[] = {120, 160, 245, 255};
+inline constexpr unsigned char kColorDim[] = {150, 166, 182, 255};
+// 地形与装饰确定性参数
+inline constexpr std::uint32_t kTerrainHashScale = 2654435761u;
+inline constexpr std::uint32_t kTerrainHashShift = 13u;
+inline constexpr int kTerrainTileVariants = 4;
+inline constexpr int kRoadStripePeriod = 9;
+inline constexpr int kWaterPatchPeriod = 17;
+inline constexpr int kTreeDensityDivisor = 11;
+inline constexpr int kRockDensityDivisor = 13;
+inline constexpr int kFlowerDensityDivisor = 7;
 
 // ---- 移动预测与插值 ----
 // 世界坐标单位与服务端 schema 的 target_x/target_y 一致，渲染时再乘 kDefaultTilePixels。
@@ -67,6 +121,11 @@ inline constexpr std::size_t kVisibleEntityHardLimit = 500;
 // ---- UI 布局 ----
 inline constexpr int kHudPadding = 12;
 inline constexpr int kHudPanelHeight = 88;
+inline constexpr int kPlayerPanelHeight = 112;
+inline constexpr int kChatPanelWidth = 400;
+inline constexpr int kMinimapPanelHeight = 188;
+inline constexpr int kBarHeight = 10;
+inline constexpr int kPortraitSize = 56;
 inline constexpr int kSkillSlotCount = 8;
 inline constexpr int kSkillSlotSize = 44;
 inline constexpr int kSkillSlotGap = 6;

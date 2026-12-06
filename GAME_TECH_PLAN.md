@@ -266,10 +266,10 @@ docs/adr/                   架构决策记录
 | 消息队列 | `game_client/net/message_queue.hpp` | 有上限的线程安全邮箱，超限丢弃最旧消息，避免卡帧后消费陈旧快照 |
 | 场景状态 | `game_client/scene/world_state.{hpp,cpp}` | 服务端快照 + 本地预测 + 和解 + 渲染插值；AOI/战斗/背包/任务/聊天/国战聚合 |
 | 视口 | `game_client/scene/camera.hpp` | 世界坐标与屏幕坐标单向换算，点地寻路不靠猜测 |
-| SDL2 渲染 | `game_client/render/renderer.{hpp,cpp}` | 窗口/渲染器、纹理缓存、按纹理排序的精灵批处理、网格、视口跟随、飘字 |
+| SDL2 渲染 | `game_client/render/renderer.{hpp,cpp}` | 窗口/渲染器、纹理缓存、按 y 序绘制的实体与装饰、程序化地形（草地/道路/河流）、程序化角色与特效、视口跟随、描边飘字 |
 | 输入 | `game_client/input/input_state.{hpp,cpp}` | 键盘/WASD、鼠标点地、1–8 技能栏、手柄轴与按键、聊天输入 |
 | 音频 | `game_client/audio/audio_system.{hpp,cpp}` | SDL_mixer 必需依赖；内存合成音效与 BGM，无外部素材；缺设备可通过 `--no-audio` 显式关闭 |
-| UI | 渲染器内即时模式绘制 | 血条、等级/经验/银两、技能栏、背包、任务追踪、聊天与事件日志 |
+| UI | 渲染器内即时模式绘制 | 圆角面板、角色头像/职业/等级/经验/银两、带图标技能栏、小地图、背包、任务追踪、聊天与事件日志 |
 | 组合根 | `game_client/apps/game_client_app.{hpp,cpp}` | 统一 render loop；渲染/音频/会话工厂可注入，Null 实现供无头 CI 使用 |
 | 可执行入口 | `game_client/src/apps/game_client_main.cpp` | `game-client`；`--headless --self-test` 供真实进程端到端验证 |
 | 客户端测试 | `tests/test_game_client.cpp` | 协议载荷契约、预测/和解、AOI、UI 聚合、输入、重连、SDL/SDL_mixer 真实初始化 |
@@ -287,6 +287,9 @@ docs/adr/                   架构决策记录
   握手、登录、移动三条服务端可观测消息，CI 以服务端处理计数断言，不依赖日志文本。
 - **握手补齐**：第 7 步为服务端补上 `session.hello → session.hello_ok` 的版本协商，
   不兼容版本明确返回 `session.error`，不允许带错语义进入业务消息。
+- **程序化美术**：画面素材（地形瓦片、树木岩石、角色、特效、HUD 图标）全部由
+  SDL 绘制代码按确定性坐标哈希生成，不引入外部贴图、不消耗图像生成服务，
+  同一世界坐标永远渲染同一地形与装饰。渲染改造不得改动协议与场景层接口。
 
 服务端关键约束：
 
