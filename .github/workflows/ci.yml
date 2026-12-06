@@ -24,6 +24,9 @@ jobs:
       - name: Verify vendored dependencies (hash lock)
         run: bash tools/verify_vendor.sh
 
+      - name: Prepare vendored dependencies (unpack)
+        run: bash tools/prepare_vendor.sh
+
       - name: Check architecture dependency direction
         run: bash tools/check_architecture.sh
 
@@ -37,6 +40,16 @@ jobs:
       - name: Static analysis gate
         if: runner.os == 'Linux'
         run: bash tools/check_static.sh
+
+      # SDL2：Windows 用 vendor 化版本（prepare_vendor 已解包），
+      # Linux/macOS 用系统包。缺失必须让构建失败，不接受降级。
+      - name: Install SDL2 (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+
+      - name: Install SDL2 (macOS)
+        if: runner.os == 'macOS'
+        run: brew install sdl2
 
       - name: Install Ninja (Linux)
         if: runner.os == 'Linux'
@@ -65,6 +78,18 @@ jobs:
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j 1
 
+      # 依赖验证：SDL2 与 SQLite 必须在真实运行时可用（方案第 2 步）。
+      # 单独成步便于定位——依赖问题与业务逻辑问题混在 ctest 输出里很难查。
+      - name: Verify SDL2 and SQLite runtime
+        shell: bash
+        env:
+          # CI 容器无显示器：强制 dummy 视频驱动。
+          # 音频走 wasapi（Windows）/ pulse（Linux）/ 无设备（macOS）。
+          SDL_VIDEODRIVER: dummy
+        run: |
+          ./build/${{ matrix.preset }}/bin/unit_game_dependencies${EXE_SUFFIX} || \
+          ./build/${{ matrix.preset }}/bin/unit_game_dependencies.exe
+
       # 黄金文件一致性已有 ctest 内的用例守护（unit_game_protocol 与
       # unit_game_config）。下面这一步给出更直观的失败原因。
       - name: Verify golden artifacts are up to date
@@ -91,6 +116,10 @@ jobs:
           update: true
           install: mingw-w64-x86_64-gcc mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
 
+      # MinGW 交叉编译同样需要 vendor 化的 SDL2（MinGW 官方包）。
+      - name: Prepare vendored dependencies
+        run: bash tools/prepare_vendor.sh
+
       - name: Configure
         run: cmake -S . -B build/mingw-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DFW_NET_BACKEND=native
 
@@ -112,6 +141,13 @@ jobs:
       - name: Install Ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
 
+      # 构建包含依赖目标，因此同样需要 vendor 解包与系统 SDL2。
+      - name: Prepare vendored dependencies
+        run: bash tools/prepare_vendor.sh
+
+      - name: Install SDL2 (Linux)
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
+
       - name: Configure (Debug + ASan/UBSan)
         run: cmake --preset dev
 
@@ -129,6 +165,13 @@ jobs:
 
       - name: Install Ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      # 构建包含依赖目标，因此同样需要 vendor 解包与系统 SDL2。
+      - name: Prepare vendored dependencies
+        run: bash tools/prepare_vendor.sh
+
+      - name: Install SDL2 (Linux)
+        run: sudo apt-get update && sudo apt-get install -y libsdl2-dev
 
       - name: Configure
         run: cmake --preset release

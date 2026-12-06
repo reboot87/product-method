@@ -183,6 +183,21 @@ cmake --build build/release
 ./build/release/bin/game-config-tool protocol --out config/protocol/protocol_contract.txt
 ```
 
+**游戏依赖（SDL2 / SQLite）**：由 `cmake/Dependencies.cmake` 统一接入。
+
+| 依赖 | Windows | Linux / macOS |
+|------|---------|---------------|
+| SDL2 | vendor 化官方包（MSVC 用 VC 包，MinGW 用 mingw 包，各用各的） | 系统包（`libsdl2-dev` / `brew install sdl2`） |
+| SQLite | vendor amalgamation（C 编译，静态库） | 同左（三平台行为一致） |
+
+依赖缺失一律**构建失败**并给出安装命令，不静默降级。
+Windows 上构建会自动把 `SDL2.dll` 复制到可执行文件同目录——
+否则进程会在进入 `main` 之前静默退出，没有任何错误输出。
+
+```bash
+bash tools/prepare_vendor.sh   # 从哈希锁定的归档解包依赖（幂等）
+```
+
 ## 关键设计决策
 
 | 关注点 | 做法 | 为什么 |

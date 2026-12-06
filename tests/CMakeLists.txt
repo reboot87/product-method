@@ -70,6 +70,19 @@ add_executable(unit_game_protocol
 )
 target_link_libraries(unit_game_protocol PRIVATE app_lib framework game_protocol)
 
+# 依赖接入组：SDL2 与 SQLite 的真实运行时验证。
+# 技术方案第 2 步「环境验证」的门禁——依赖必须在三平台真正跑起来，
+# 而不只是能编译链接。独立成组：依赖问题与业务逻辑问题分开定位。
+add_executable(unit_game_dependencies
+    ${TEST_COMMON_SOURCES}
+    test_game_dependencies.cpp
+)
+target_link_libraries(unit_game_dependencies PRIVATE app_lib framework fw_sdl2 fw_sqlite)
+target_compile_definitions(unit_game_dependencies PRIVATE SDL_MAIN_HANDLED)
+# Windows 上 SDL2 是动态库：必须把 DLL 放到可执行文件同目录，
+# 否则程序在进入 main 之前就静默退出（无任何错误输出，极难排查）。
+deploy_sdl2_runtime(unit_game_dependencies)
+
 # 集成组：端到端集成用例。
 add_executable(unit_integration
     ${TEST_COMMON_SOURCES}
@@ -86,6 +99,7 @@ foreach(test_target
         unit_game_domain
         unit_game_config
         unit_game_protocol
+        unit_game_dependencies
         unit_integration)
     # L1 并发回归需要直连 reactor 构造空回调请求（公共 API 做不到）。
     target_include_directories(${test_target} PRIVATE ../framework/src)
@@ -158,6 +172,7 @@ register_robust_test(unit_concurrency unit_concurrency --stdio-helper=$<TARGET_F
 register_robust_test(unit_game_domain unit_game_domain --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_config unit_game_config --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_protocol unit_game_protocol --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_dependencies unit_game_dependencies --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_integration unit_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 
 # 传输与并发组涉及真实 socket 与 16×50 压测，给足超时（含重试余量）。

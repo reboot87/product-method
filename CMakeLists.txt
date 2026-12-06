@@ -1,7 +1,7 @@
 # WSL 20.04 自带 CMake 3.16；项目不使用 3.20+ 专有命令，保持 3.16 可配置。
 # 新版 CMake 的 --preset 流程仍由 CMakePresets.json 提供。
 cmake_minimum_required(VERSION 3.16)
-project(product_method VERSION 0.2.0 LANGUAGES CXX)
+project(product_method VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -13,6 +13,7 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 
 include(cmake/Warnings.cmake)
 include(cmake/Sanitizers.cmake)
+include(cmake/Dependencies.cmake)
 
 # ============ 网络后端选择：native（IOCP/epoll）或 asio（vendor standalone） ============
 set(FW_NET_BACKEND "native" CACHE STRING "网络后端：native=IOCP/epoll，asio=standalone Asio")
@@ -92,6 +93,12 @@ target_include_directories(game_protocol PUBLIC game/protocol/include)
 target_link_libraries(game_protocol PUBLIC framework)
 apply_project_warnings(game_protocol)
 apply_sanitizers(game_protocol)
+
+# ============ 游戏依赖：SQLite（vendor amalgamation）+ SDL2 ============
+# 依赖缺失一律构建失败并给出安装方式，绝不静默降级
+# （技术方案第 1 条决策：三平台都必须能构建客户端）。
+add_vendor_sqlite(fw_sqlite)
+find_or_vendor_sdl2(fw_sdl2)
 
 # ============ game_domain：游戏领域模型（纯逻辑，禁止任何 IO 依赖） ============
 # 依赖方向由 tools/check_architecture.sh 强制：不得包含 framework/net、SDL、IO 头。

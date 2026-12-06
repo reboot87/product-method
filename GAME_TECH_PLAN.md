@@ -191,7 +191,7 @@ docs/adr/                   架构决策记录
 > 进度标记：✅ 已完成并通过全部门禁；⬜ 未开始。
 
 1. ✅ **门禁搭建**：CI 矩阵、静态分析、覆盖率、sanitizer、include 图检查、数值硬编码 grep 门禁。先让门禁跑起来，后续每一行代码都在门禁下产生。
-2. ⬜ **环境验证**：SDL2 vendor 化（三平台）+ SQLite + 三平台构建通过。
+2. ✅ **环境验证**：SDL2 vendor 化（三平台）+ SQLite + 三平台构建通过。
 3. ✅ **会话层**：framework `session.hpp/.cpp` + 全套单测/契约测试。
 4. ✅ **领域模型**：5 职业、装备、战斗、经验、任务、国战规则，纯逻辑 + 高覆盖单测。
 5. ✅ **协议与配置**：消息 schema、版本化、配置导出与校验工具。
@@ -199,6 +199,26 @@ docs/adr/                   架构决策记录
 7. ⬜ **客户端**：完整 SDL2 客户端（渲染/输入/音频/UI/网络重连），与服务端契约测试打通。
 8. ⬜ **容量与安全**：500 人同屏容量测试、混沌测试、速率限制与输入校验验证。
 9. ⬜ **运维交付**：Docker 镜像、部署/回滚脚本、备份恢复演练、运维手册与 ADR。
+
+### 8.1 第 2 步交付明细（环境验证）
+
+| 交付物 | 位置 | 说明 |
+|--------|------|------|
+| 依赖接入模块 | `cmake/Dependencies.cmake` | `fw_sqlite`（vendor amalgamation 静态库）与 `fw_sdl2`（Windows 用 vendor，Linux/macOS 用系统包） |
+| 依赖运行时验证 | `tests/test_game_dependencies.cpp` | SDL2 初始化/窗口/渲染器/错误路径 + SQLite WAL/事务/约束/并发连接，共 16 项 |
+| 解包脚本修正 | `tools/prepare_vendor.sh` | 修正 zip 双层嵌套与 VC 包散落问题；缺失文件显式报错 |
+| DLL 部署 | `cmake/Dependencies.cmake` | Windows 上把 SDL2.dll 复制到可执行文件同目录，避免静默退出 |
+
+依赖接入的关键约束：
+
+- **缺失即构建失败**，给出明确的安装方式（apt/brew），绝不静默降级或跳过。
+- **各工具链用自己的包**：MinGW 用 mingw 包的 `include/SDL2/` + 工具链前缀 `lib/`；
+  MSVC 用 VC 包的扁平 `include/` + `lib/x64/`。两包头文件不混用。
+- **Windows 必须部署 DLL**：SDL2 是动态库，找不到 `SDL2.dll` 时进程在进入 `main`
+  之前就退出，**无任何错误输出**——这是最难排查的一类故障，故由构建自动处理。
+- **验证不止于编译**：`unit_game_dependencies` 真实调用 SDL2 与 SQLite API，
+  在 CI 三平台上跑；仅「能编译链接」不算通过。
+
 
 ### 8.1 第 5 步交付明细（协议与配置）
 
