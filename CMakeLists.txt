@@ -120,13 +120,43 @@ target_include_directories(game_domain PUBLIC game/domain/include)
 apply_project_warnings(game_domain)
 apply_sanitizers(game_domain)
 
+# ============ game_server：服务端运行时（逻辑帧 / 会话 / 分发） ============
+# 服务端核心：逻辑帧循环、会话注册表、消息分发。
+# 依赖 game_protocol（协议契约）与 game_domain（权威结算），
+# 但自身不做 IO——传输由组合根注入。
+add_library(game_server STATIC
+    game/server/src/tick_loop.cpp
+    game/server/src/session_registry.cpp
+    game/server/src/dispatcher.cpp
+)
+target_include_directories(game_server PUBLIC game/server/include)
+target_link_libraries(game_server PUBLIC game_domain game_protocol framework)
+apply_project_warnings(game_server)
+apply_sanitizers(game_server)
+
+# ============ game_apps：组合根（唯一同时看见领域 + 传输 + 持久化的地方） ============
+add_library(game_apps STATIC
+    game/apps/src/game_server.cpp
+)
+target_include_directories(game_apps PUBLIC game/apps/include)
+target_link_libraries(game_apps PUBLIC game_server game_infrastructure game_domain game_protocol framework)
+apply_project_warnings(game_apps)
+apply_sanitizers(game_apps)
+
+# 游戏服务端可执行文件：组合根入口。
+add_executable(game-server game/apps/src/game_server_main.cpp)
+target_link_libraries(game-server PRIVATE game_apps game_server game_infrastructure game_domain game_protocol framework)
+apply_project_warnings(game-server)
+apply_sanitizers(game-server)
+
 # ============ game_infrastructure：配置表加载与持久化实现（依赖 framework） ============
 add_library(game_infrastructure STATIC
     game/infrastructure/src/config_loader.cpp
     game/infrastructure/src/config_exporter.cpp
+    game/infrastructure/src/sqlite_player_repository.cpp
 )
 target_include_directories(game_infrastructure PUBLIC game/infrastructure/include)
-target_link_libraries(game_infrastructure PUBLIC game_domain game_protocol framework)
+target_link_libraries(game_infrastructure PUBLIC game_domain game_protocol game_server fw_sqlite framework)
 apply_project_warnings(game_infrastructure)
 apply_sanitizers(game_infrastructure)
 

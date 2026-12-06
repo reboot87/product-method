@@ -68,8 +68,17 @@ add_executable(unit_game_config
     ${TEST_COMMON_SOURCES}
     test_game_config.cpp
     test_game_config_export.cpp
+    test_sqlite_repository.cpp
 )
-target_link_libraries(unit_game_config PRIVATE app_lib framework game_domain game_infrastructure game_protocol)
+target_link_libraries(unit_game_config PRIVATE app_lib framework game_domain game_infrastructure game_protocol fw_sqlite)
+
+# 服务端组：逻辑帧循环、会话注册表、消息分发。
+# 独立成组：服务端逻辑缺陷与协议层缺陷分开定位。
+add_executable(unit_game_server
+    ${TEST_COMMON_SOURCES}
+    test_game_server.cpp
+)
+target_link_libraries(unit_game_server PRIVATE app_lib framework game_server game_domain game_protocol)
 
 # 协议契约组：消息 schema、版本兼容性、帧编解码与输入校验。
 # 独立成组：协议是服务端与客户端共享的契约，回归时需要单独定位。
@@ -99,6 +108,14 @@ add_executable(unit_integration
 )
 target_link_libraries(unit_integration PRIVATE app_lib framework)
 
+# 服务端集成组：真实启动服务端，走完连接 -> 握手 -> 登录 -> 移动 -> 断线。
+# 独立成组：端到端装配缺陷与单元缺陷分开定位。
+add_executable(unit_game_server_integration
+    ${TEST_COMMON_SOURCES}
+    test_game_server_integration.cpp
+)
+target_link_libraries(unit_game_server_integration PRIVATE app_lib framework game_apps game_server game_infrastructure game_domain game_protocol)
+
 # 所有组共用同一套编译选项与链接依赖。
 foreach(test_target
         unit_core
@@ -109,6 +126,8 @@ foreach(test_target
         unit_game_domain
         unit_game_config
         unit_game_protocol
+        unit_game_server
+        unit_game_server_integration
         unit_game_dependencies
         unit_integration)
     # L1 并发回归需要直连 reactor 构造空回调请求（公共 API 做不到）。
@@ -184,6 +203,8 @@ register_robust_test(unit_concurrency unit_concurrency --stdio-helper=$<TARGET_F
 register_robust_test(unit_game_domain unit_game_domain --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_config unit_game_config --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_protocol unit_game_protocol --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_server unit_game_server --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_server_integration unit_game_server_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_dependencies unit_game_dependencies --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_integration unit_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 
