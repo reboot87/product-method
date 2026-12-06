@@ -164,10 +164,25 @@ third_party/vendor/   SDL2 / SQLite 锁定版本归档（SHA256 校验，构建�
 |------|------|----------|
 | `game/domain/` | 属性、职业、技能、战斗、装备、成长、任务、国战、AOI、A* | 纯逻辑，零 IO、零网络依赖 |
 | `game/protocol/` | 消息 schema、协议版本化、帧编解码、输入校验 | 只依赖 framework 纯数据组件，**不依赖 game/domain** |
-| `game/infrastructure/` | 配置表加载与导出、持久化实现 | 依赖 domain 与 protocol |
+| `game/server/` | 逻辑帧循环、会话注册表、消息分发、AOI 广播、审计日志、指标、运维端点 | 依赖 protocol 与 domain，不做 IO |
+| `game/infrastructure/` | 配置表加载与导出、SQLite 仓储 | 依赖 domain 与 server 的接口 |
+| `game/apps/` | 组合根：唯一同时看见领域、传输与持久化的地方 | 装配全部层次 |
 
 依赖方向由 `tools/check_architecture.sh` 强制，游戏数值硬编码由
 `tools/check_hardcoded_numbers.sh` 拦截。
+
+**服务端**：`game-server` 可执行文件已完成连接、握手、登录、移动、AOI 广播、
+存档与运维端点：
+
+```bash
+./build/release/bin/game-server \
+    --listen tcp://127.0.0.1:8080 \
+    --config config/game \
+    --db game.db \
+    --ops   tcp://127.0.0.1:9090     # /healthz /readyz /metrics
+```
+
+架构决策见 `docs/adr/`，协议契约见 `docs/PROTOCOL.md`。
 
 **协议契约**：服务端与客户端共用 `game/protocol/` 的同一份定义，
 黄金文件 `config/protocol/protocol_contract.txt` 由工具生成，

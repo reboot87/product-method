@@ -195,7 +195,7 @@ docs/adr/                   架构决策记录
 3. ✅ **会话层**：framework `session.hpp/.cpp` + 全套单测/契约测试。
 4. ✅ **领域模型**：5 职业、装备、战斗、经验、任务、国战规则，纯逻辑 + 高覆盖单测。
 5. ✅ **协议与配置**：消息 schema、版本化、配置导出与校验工具。
-6. ⬜ **服务端**：组合根、逻辑帧、AOI、SQLite 仓储、审计、可观测性、五条主链路。
+6. ✅ **服务端**：组合根、逻辑帧、AOI、SQLite 仓储、审计、可观测性、五条主链路。
 7. ⬜ **客户端**：完整 SDL2 客户端（渲染/输入/音频/UI/网络重连），与服务端契约测试打通。
 8. ⬜ **容量与安全**：500 人同屏容量测试、混沌测试、速率限制与输入校验验证。
 9. ⬜ **运维交付**：Docker 镜像、部署/回滚脚本、备份恢复演练、运维手册与 ADR。
@@ -240,6 +240,37 @@ docs/adr/                   架构决策记录
 - `tools/verify_artifacts.sh`：CI 校验黄金文件与源码/配置一致。
 - `tools/check_architecture.sh`：扩展为同时守护 `game/protocol` 不得依赖 `game/domain` 与任何 IO/网络层。
 - `tools/check_static.sh`：扫描范围扩展至 `game/`（此前新增游戏代码完全不在静态分析范围内）。
+
+### 8.2 第 6 步交付明细（服务端）
+
+| 交付物 | 位置 | 说明 |
+|--------|------|------|
+| 服务端会话层 | `framework/net/session_server.{hpp,cpp}` | accept + 服务端主动推送；与客户端会话层并列，不破坏既有 API |
+| 逻辑帧循环 | `game/server/tick_loop.{hpp,cpp}` | 固定 60 tick/s，网络 IO 与逻辑解耦；帧内单线程、帧末批量广播 |
+| 会话注册表 | `game/server/session_registry.{hpp,cpp}` | 登录态、每会话速率限制、每 IP 连接数限制、玩家↔会话反向索引 |
+| 消息分发 | `game/server/dispatcher.{hpp,cpp}` | 先限流后解析；协议 schema 逐字段校验；未登录不得访问业务消息 |
+| AOI 广播 | `game/server/aoi_broadcaster.{hpp,cpp}` | 兴趣过滤 + 距离裁剪；复杂度取决于视野内实体数，与场景总数无关 |
+| 审计日志 | `game/server/audit_log.{hpp,cpp}` | 哈希链结构，改动任一条即可检出；链头对外公示 |
+| 指标 | `game/server/metrics.{hpp,cpp}` | Prometheus 文本格式；固定桶直方图，内存不随运行时长增长 |
+| 运维端点 | `game/server/ops_endpoints.{hpp,cpp}` | `/healthz` 存活、`/readyz` 就绪、`/metrics` 指标 |
+| SQLite 仓储 | `game/infrastructure/sqlite_player_repository.{hpp,cpp}` | WAL + 事务 + schema 版本迁移 + 在线备份 |
+| 组合根 | `game/apps/game_server.{hpp,cpp}` | 唯一同时看见领域、传输与持久化的地方；`game-server` 可执行文件 |
+| 服务端测试 | `tests/test_game_server.cpp`、`tests/test_game_server_observability.cpp` | 逻辑帧、会话、限流、校验、AOI、审计、指标、运维端点 |
+| 端到端测试 | `tests/test_game_server_integration.cpp` | 真实启动服务端，走完连接→登录→移动→广播→断线 |
+
+服务端关键约束：
+
+- **服务端权威**：客户端只发意图。位置由服务端结算并落档；伤害、掉落、任务进度同理。
+- **逻辑帧单线程**：不在帧内并行执行领域规则，保证确定性与可复现。
+- **缺依赖即构建失败**：SDL2/SQLite 缺失时构建报错并给出安装命令，不静默降级。
+- **停机有序**：先摘流量（readyz 转 503）→ 停逻辑帧 → 关连接 → 释放存档。
+- **UDP 通道未落地前不提供丢包指标**：恒为 0 的指标比没有指标更有害。
+
+第 6 步过程中修复的框架级缺陷（详见提交记录）：
+
+- `recv_exact_until` 在 Windows 上同步完成时依赖完成事件被置信号——MinGW 的 ws2_32 与 MSVC 行为不同，会导致消息永远收不到；改为直接读 `GetOverlappedResult`。
+- `recv_exact_until` 超时返回时丢弃已接收的部分数据——新增可选出参报告已收字节数。
+- 服务端会话曾因在自身 I/O 线程上析构而 join 自己，导致死锁——断开改为移入待回收队列，由主循环在 I/O 线程退出后回收。
 
 
 ---
