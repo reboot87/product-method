@@ -40,6 +40,16 @@ inline constexpr std::size_t kMaxAcceptPerPoll = 64;
 // 微秒转毫秒的除数（tick 延迟观测用）。
 inline constexpr double kMicrosPerMilli = 1000.0;
 
+// ---- HTTP 状态码（运维端点用）----
+//
+// 这些是 HTTP 协议的标准状态码，属于协议语义常量而非游戏平衡数值：
+// 200 成功、404 未找到、405 方法不允许、503 服务不可用（未就绪）。
+// 具名化既满足数值门禁，也让运维端点的意图一眼可辨。
+inline constexpr int kHttpOk = 200;
+inline constexpr int kHttpNotFound = 404;
+inline constexpr int kHttpMethodNotAllowed = 405;
+inline constexpr int kHttpServiceUnavailable = 503;
+
 // ---- 指标定义：直方图桶边界 ----
 //
 // 桶边界属于「指标定义」而非服务端运行参数，但同样不该以裸数字

@@ -12,6 +12,8 @@
 //
 // 纯逻辑 + 内存计数，无 IO：暴露格式由外部取用。
 
+#include "game/server/metrics_source.hpp"
+
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -60,7 +62,7 @@ private:
 };
 
 // 服务端指标集合。
-class ServerMetrics {
+class ServerMetrics final : public MetricsSource {
 public:
     ServerMetrics();
 
@@ -99,6 +101,9 @@ public:
 
     // 渲染为 Prometheus 文本格式。
     std::string render() const;
+
+    // MetricsSource 接口。
+    std::string render_metrics() const override { return render(); }
 
 private:
     LatencyHistogram tick_latency_;

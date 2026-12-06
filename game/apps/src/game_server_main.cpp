@@ -40,6 +40,8 @@ int main(int argc, char** argv) {
     config.listen_endpoint = argumentValue(argc, argv, "--listen", config.listen_endpoint);
     config.config_directory = argumentValue(argc, argv, "--config", config.config_directory);
     config.database_path = argumentValue(argc, argv, "--db", config.database_path);
+    // 运维端点（健康检查与指标）：可选。
+    config.ops_endpoint = argumentValue(argc, argv, "--ops", config.ops_endpoint);
 
     game::apps::GameServer server(config);
     auto started = server.start();
@@ -56,6 +58,10 @@ int main(int argc, char** argv) {
     std::printf("  监听端点: %s\n", server.endpoint().c_str());
     std::printf("  配置目录: %s\n", config.config_directory.c_str());
     std::printf("  存档路径: %s\n", config.database_path.c_str());
+    if (!config.ops_endpoint.empty()) {
+        std::printf("  运维端点: %s (/healthz /readyz /metrics)\n",
+                    config.ops_endpoint.c_str());
+    }
     std::fflush(stdout);
 
     server.run();

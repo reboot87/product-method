@@ -21,6 +21,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "framework/net/http.hpp"
 #include "framework/net/session_server.hpp"
 #include "game/infrastructure/config_loader.hpp"
 #include "game/infrastructure/sqlite_player_repository.hpp"
@@ -28,6 +29,7 @@
 #include "game/server/audit_log.hpp"
 #include "game/server/dispatcher.hpp"
 #include "game/server/metrics.hpp"
+#include "game/server/ops_endpoints.hpp"
 #include "game/server/session_registry.hpp"
 #include "game/server/tick_loop.hpp"
 
@@ -57,6 +59,9 @@ struct ServerConfig {
     std::string config_directory{"config/game"};
     // 存档数据库路径。":memory:" 表示内存库（测试用）。
     std::string database_path{":memory:"};
+    // 运维端点监听地址。空表示不启动（测试用）。
+    // 格式 tcp://host:port。
+    std::string ops_endpoint{};
     // 逻辑帧率。
     std::uint32_t ticks_per_second{60};
     // 速率限制。
@@ -111,6 +116,9 @@ public:
     // AOI 广播器。
     AoiBroadcaster& aoi() noexcept { return aoi_; }
 
+    // 运维端点处理器（健康检查与指标）。
+    game::server::OpsEndpoints& ops() noexcept { return ops_; }
+
 private:
     // 绑定业务用例。
     void bindHandlers();
@@ -129,6 +137,12 @@ private:
 
     // AOI 广播。
     AoiBroadcaster aoi_;
+
+    // 运维端点。
+    game::server::OpsEndpoints ops_;
+
+    // 运维 HTTP 服务（可选）。
+    std::unique_ptr<fw::HttpServer> ops_server_;
 
     // 会话与逻辑。
     SessionRegistry sessions_;

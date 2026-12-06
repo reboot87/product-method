@@ -30,6 +30,8 @@ std::uint64_t nextPlayerId(std::uint64_t& counter) {
 
 GameServer::GameServer(ServerConfig config)
     : config_(std::move(config)),
+      metrics_(),
+      ops_(&metrics_),
       sessions_(config_.rate_limit),
       tick_loop_(TickConfig{config_.ticks_per_second, game::server::kMaxOutboundPerTick,
                           game::server::kMaxInboundPerTick}),
@@ -169,6 +171,35 @@ fw::Result<void> GameServer::start() {
 
     // 7) 启动逻辑帧。
     tick_loop_.start();
+
+    // 8) 运维端点：健康检查与指标（方案 2.7）。
+    // 可选：测试不需要运维端口时留空即可。
+    if (!config_.ops_endpoint.empty()) {
+        auto parsed = fw::parse_endpoint(config_.ops_endpoint);
+        if (!parsed.ok() || parsed.value().scheme != "tcp") {
+            listener_.reset();
+            repository_.reset();
+            running_.store(false, std::memory_order_release);
+            return fw::make_error(fw::ErrorCode::InvalidArgument,
+                                  "运维端点格式无效: " + config_.ops_endpoint +
+                                      "（期望 tcp://host:port）");
+        }
+        ops_server_ = std::make_unique<fw::HttpServer>(
+            parsed.value().host, parsed.value().port,
+            [this](const fw::Request& request) { return ops_.handle(request); });
+        std::string error;
+        if (!ops_server_->start(&error)) {
+            ops_server_.reset();
+            listener_.reset();
+            repository_.reset();
+            running_.store(false, std::memory_order_release);
+            return fw::make_error(fw::ErrorCode::NetworkError,
+                                  "运维端点启动失败: " + error);
+        }
+    }
+
+    // 就绪：配置、存档、监听都已就绪，可以接流量。
+    ops_.set_ready(true);
     return {};
 }
 void GameServer::run() {
@@ -188,9 +219,16 @@ void GameServer::stop() {
     }
     stopping_.store(true, std::memory_order_release);
 
+    // 先摘流量：就绪探针立即失败，编排系统会把流量切走。
+    ops_.set_ready(false);
+
     // 停机顺序（方案 2.8 优雅停机）：
     //   停止接客 -> drain 在途消息 -> 存档 -> 退出
     tick_loop_.stop();
+    if (ops_server_) {
+        ops_server_->stop();
+        ops_server_.reset();
+    }
     if (listener_) {
         listener_->stop();
         listener_.reset();

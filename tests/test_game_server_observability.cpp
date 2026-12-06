@@ -13,6 +13,8 @@
 #include "game/server/aoi_broadcaster.hpp"
 #include "game/server/audit_log.hpp"
 #include "game/server/metrics.hpp"
+#include "game/server/metrics_source.hpp"
+#include "game/server/ops_endpoints.hpp"
 
 #include "test_framework.hpp"
 
@@ -285,6 +287,83 @@ TEST(audit_event_type_names_are_stable) {
     ASSERT_EQ(std::string(auditEventTypeName(AuditEventType::ItemUpgrade)),
               std::string("item_upgrade"));
     ASSERT_EQ(std::string(auditEventTypeName(AuditEventType::Trade)), std::string("trade"));
+}
+
+// ============ 运维端点 ============
+
+namespace {
+
+// 可注入的指标来源（测试用 mock）。
+class StubMetrics : public MetricsSource {
+public:
+    std::string render_metrics() const override { return "stub_metric 1\n"; }
+};
+
+fw::Request makeGet(const std::string& path) {
+    fw::Request request;
+    request.method = "GET";
+    request.path = path;
+    return request;
+}
+
+} // namespace
+
+TEST(ops_healthz_returns_ok) {
+    StubMetrics metrics;
+    OpsEndpoints ops(&metrics);
+
+    const auto response = ops.handle(makeGet("/healthz"));
+    ASSERT_EQ(response.status, 200);
+    ASSERT_TRUE(response.body.find("ok") != std::string::npos);
+}
+
+TEST(ops_readyz_reflects_readiness) {
+    StubMetrics metrics;
+    OpsEndpoints ops(&metrics);
+
+    // 未就绪：503，编排系统据此摘流量。
+    ASSERT_TRUE(!ops.ready());
+    auto response = ops.handle(makeGet("/readyz"));
+    ASSERT_EQ(response.status, 503);
+
+    ops.set_ready(true);
+    ASSERT_TRUE(ops.ready());
+    response = ops.handle(makeGet("/readyz"));
+    ASSERT_EQ(response.status, 200);
+}
+
+TEST(ops_metrics_returns_prometheus_text) {
+    StubMetrics metrics;
+    OpsEndpoints ops(&metrics);
+
+    const auto response = ops.handle(makeGet("/metrics"));
+    ASSERT_EQ(response.status, 200);
+    ASSERT_TRUE(response.body.find("stub_metric") != std::string::npos);
+    // 指标端点必须声明内容类型，采集端据此解析。
+    const auto it = response.headers.find("Content-Type");
+    ASSERT_TRUE(it != response.headers.end());
+    ASSERT_TRUE(it->second.find("text/plain") != std::string::npos);
+}
+
+TEST(ops_unknown_path_returns_404) {
+    StubMetrics metrics;
+    OpsEndpoints ops(&metrics);
+    ASSERT_EQ(ops.handle(makeGet("/nope")).status, 404);
+}
+
+TEST(ops_rejects_non_get_methods) {
+    StubMetrics metrics;
+    OpsEndpoints ops(&metrics);
+    fw::Request request = makeGet("/healthz");
+    request.method = "POST";
+    ASSERT_EQ(ops.handle(request).status, 405);
+}
+
+TEST(ops_survives_null_metrics_source) {
+    // 指标源缺失时不能崩溃：运维端点不应成为故障放大器。
+    OpsEndpoints ops(nullptr);
+    const auto response = ops.handle(makeGet("/metrics"));
+    ASSERT_EQ(response.status, 200);
 }
 
 // ============ 指标 ============

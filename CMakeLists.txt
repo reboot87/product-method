@@ -131,6 +131,7 @@ add_library(game_server STATIC
     game/server/src/aoi_broadcaster.cpp
     game/server/src/audit_log.cpp
     game/server/src/metrics.cpp
+    game/server/src/ops_endpoints.cpp
 )
 target_include_directories(game_server PUBLIC game/server/include)
 target_link_libraries(game_server PUBLIC game_domain game_protocol framework)
