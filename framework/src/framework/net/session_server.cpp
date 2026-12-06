@@ -4,7 +4,6 @@
 #include <chrono>
 #include <cstring>
 #include <deque>
-#include <functional>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -86,7 +85,8 @@ inline void configure_socket_timeouts(socket_t fd) {
 class TcpServerSession final : public IServerSession {
 public:
     TcpServerSession(std::uint64_t id, socket_t fd, std::string peer,
-                     ServerSessionConfig config, IServerSession::MessageHandler on_message,
+                     const ServerSessionConfig& config,
+                     IServerSession::MessageHandler on_message,
                      IServerSession::DisconnectHandler on_disconnect)
         : id_(id),
           peer_(std::move(peer)),
@@ -204,29 +204,22 @@ private:
                 last_tx = std::chrono::steady_clock::now();
             }
 
-            // 3) 读一帧。
+            // 3) 接收。
             //
-            // 用框架既有的 recv_exact_until（Windows 走 overlapped + 事件等待），
-            // 而不是裸 recv + SO_RCVTIMEO：
-            //   * GuardedSocket::interrupt 用 CancelIoEx 唤醒在途读，
-            //     只有 overlapped 路径能被它唤醒；裸 recv 收不到这个信号；
-            //   * 与框架其余网络代码（reactor / client_reactor）保持一致。
-            // 读超时只是「暂时没数据」，不是错误——回到循环顶部继续。
-            const detail::SteadyTime deadline =
-                detail::deadline_after_ms(static_cast<long>(kIoPollMs));
-            bool timed_out = false;
-            const auto aborted = [this] {
-                return closing_.load(std::memory_order_acquire);
-            };
-            if (!read_one_frame(codec, fd, deadline, timed_out, aborted)) {
-                if (timed_out || aborted()) {
-                    // 超时或被要求中止：继续循环。
-                } else {
-                    fail("连接断开或读取失败");
+            // 用 select 等可读 + 阻塞 recv，而不是框架的 recv_exact_until：
+            //   * recv_exact_until 走 overlapped，在超时会**丢弃已收到的部分数据**，
+            //     且依赖 overlapped 事件在同步完成时被置信号——MinGW 的 ws2_32
+            //     在这点上与 MSVC 不同，会导致读帧错位、消息永远收不到；
+            //   * select + 阻塞 recv 在各平台语义一致：select 报告可读后
+            //     recv 立即返回，不会阻塞；
+            //   * interrupt 时 shutdown socket 会让 select 立刻返回错误，
+            //     线程因此能被可靠唤醒退出。
+            if (!read_available(codec, fd, last_rx)) {
+                if (closing_.load(std::memory_order_acquire)) {
                     return;
                 }
-            } else {
-                last_rx = std::chrono::steady_clock::now();
+                fail("连接断开或读取失败");
+                return;
             }
 
             // 4) 心跳超时判定。
@@ -241,42 +234,75 @@ private:
         socket_.close();
     }
 
-    // 读一帧并分发。返回 false 时用 timed_out/aborted 区分原因。
-    bool read_one_frame(const LengthPrefixedJsonCodec& codec, socket_t fd,
-                        detail::SteadyTime deadline, bool& timed_out,
-                        const std::function<bool()>& aborted) {
-        timed_out = false;
-
-        // 4 字节帧头：先拿到长度再读 payload。
-        char header[4];
-        if (!detail::recv_exact_until(fd, header, sizeof(header), deadline, timed_out,
-                                      aborted)) {
+    // 等可读并取走数据。返回 false 表示连接已断开或出错。
+    // last_rx 在收到数据时更新（用于心跳超时判定）。
+    bool read_available(const LengthPrefixedJsonCodec& codec, socket_t fd,
+                        std::chrono::steady_clock::time_point& last_rx) {
+        // 有界等待：既让线程能定期检查心跳与关闭，也保证及时取走数据。
+        fd_set read_set;
+        FD_ZERO(&read_set);
+        FD_SET(fd, &read_set);
+        timeval timeout{0, static_cast<long>(kIoPollMs * 1000)};
+        const int ready = ::select(static_cast<int>(fd) + 1, &read_set, nullptr, nullptr,
+                                   &timeout);
+        if (ready < 0) {
+#ifdef _WIN32
+            const int net_error = WSAGetLastError();
+#else
+            const int net_error = errno;
+#endif
+            // EINTR 之类可恢复错误：继续等待。
+            if (net_error == EINTR) return true;
             return false;
         }
-        const auto length = LengthPrefixedJsonCodec::payload_length(
-            std::string_view(header, sizeof(header)));
-        if (length == 0 || length > config_.max_frame_bytes) {
-            return false;
-        }
-
-        std::string payload(length, '\0');
-        if (!detail::recv_exact_until(fd, payload.data(), payload.size(), deadline, timed_out,
-                                      aborted)) {
-            return false;
-        }
-
-        auto message = SessionMessage::from_json(payload);
-        if (!message.ok()) return false;
-        if (message.value().type == "__ping") {
-            {
-                std::lock_guard<std::mutex> lock(out_mutex_);
-                out_.push_back(codec.frame(
-                    SessionMessage{"__pong", 0, Json(nullptr)}.to_json()));
-            }
+        if (ready == 0) {
+            // 超时：没有数据，继续循环。
             return true;
         }
-        if (message.value().type == "__pong") return true;
-        if (on_message_) on_message_(*this, message.value());
+
+        char buffer[4096];
+        const int received = ::recv(fd, buffer, sizeof(buffer), 0);
+        if (received > 0) {
+            rx_buffer_.append(buffer, static_cast<std::size_t>(received));
+            last_rx = std::chrono::steady_clock::now();
+            return drain_frames(codec);
+        }
+        if (received == 0) {
+            // 对端有序关闭。
+            return false;
+        }
+#ifdef _WIN32
+        const int net_error = WSAGetLastError();
+        const bool would_block = net_error == WSAEWOULDBLOCK || net_error == WSAETIMEDOUT;
+#else
+        const int net_error = errno;
+        const bool would_block = net_error == EAGAIN || net_error == EWOULDBLOCK;
+#endif
+        if (would_block) return true;
+        (void)net_error;
+        return false;
+    }
+
+    // 从接收缓冲区取帧并分发。
+    bool drain_frames(const LengthPrefixedJsonCodec& codec) {
+        LengthPrefixedJsonCodec::FrameResult frame;
+        while (true) {
+            frame = codec.take_frame(rx_buffer_);
+            if (!frame.complete) break;
+            if (!frame.error.empty()) return false;
+            auto message = SessionMessage::from_json(frame.payload);
+            if (!message.ok()) return false;
+            if (message.value().type == "__ping") {
+                {
+                    std::lock_guard<std::mutex> lock(out_mutex_);
+                    out_.push_back(codec.frame(
+                        SessionMessage{"__pong", 0, Json(nullptr)}.to_json()));
+                }
+                continue;
+            }
+            if (message.value().type == "__pong") continue;
+            if (on_message_) on_message_(*this, message.value());
+        }
         return true;
     }
 
@@ -292,6 +318,7 @@ private:
 
     std::mutex out_mutex_;
     std::deque<std::string> out_;
+    std::string rx_buffer_;
 
     std::atomic<bool> connected_{false};
     std::atomic<bool> closing_{false};
@@ -302,7 +329,7 @@ private:
 // TCP 服务端监听器。
 class TcpServerSessionListener final : public IServerSessionListener {
 public:
-    explicit TcpServerSessionListener(ServerSessionConfig config) : config_(config) {}
+    explicit TcpServerSessionListener(const ServerSessionConfig& config) : config_(config) {}
 
     ~TcpServerSessionListener() override { stop(); }
 
@@ -541,7 +568,7 @@ private:
 } // namespace
 
 std::unique_ptr<IServerSessionListener> make_tcp_server_session_listener(
-    ServerSessionConfig config) {
+    const ServerSessionConfig& config) {
     return std::make_unique<TcpServerSessionListener>(config);
 }
 

@@ -278,12 +278,26 @@ inline bool wait_overlapped(socket_t fd, OVERLAPPED& ov, SteadyTime deadline,
 
 // 截止时间内的精确读。false 时 timed_out 区分“超时”与“对端关闭/错误”；
 // should_abort() 为 true 时立即返回 false（调用方映射为取消）。
+//
+// received_out（可选）报告已接收的字节数。
+// 为什么需要它：返回 false 时，已经从内核搬到用户缓冲区的那些字节
+// **不会自动退回 socket 缓冲区**——不报告出来就等于丢数据。
+// 调用方若要重试，必须知道自己已经收到了多少，才能接着往后读。
 template <typename ShouldAbort>
 inline bool recv_exact_until(socket_t fd, char* buffer, std::size_t length,
                              SteadyTime deadline, bool& timed_out,
-                             ShouldAbort&& should_abort) {
+                             ShouldAbort&& should_abort,
+                             std::size_t* received_out = nullptr) {
     timed_out = false;
     std::size_t received = 0;
+    // 任何返回路径都要报告已收字节数。
+    struct ReceivedGuard {
+        std::size_t& value;
+        std::size_t* out;
+        ~ReceivedGuard() {
+            if (out != nullptr) *out = value;
+        }
+    } received_guard{received, received_out};
 
 #ifdef _WIN32
     overlapped_detail::EventGuard event;
@@ -300,8 +314,21 @@ inline bool recv_exact_until(socket_t fd, char* buffer, std::size_t length,
         ResetEvent(event.handle);
         WSABUF wsa{static_cast<ULONG>(length - received), buffer + received};
         DWORD flags = 0;
-        if (WSARecv(fd, &wsa, 1, nullptr, &flags, &ov, nullptr) != 0 &&
-            WSAGetLastError() != WSA_IO_PENDING) {
+        const int rc = WSARecv(fd, &wsa, 1, nullptr, &flags, &ov, nullptr);
+        if (rc == 0) {
+            // 同步完成：数据已落在缓冲区，完成事件**不会**被置信号。
+            // 不能去等事件——MinGW 的 ws2_32 在这点上与 MSVC 不同，
+            // 等事件会白等满整个 deadline，表现为「消息永远收不到」。
+            // 直接取已传输字节数。
+            DWORD bytes = 0;
+            if (!GetOverlappedResult(reinterpret_cast<HANDLE>(fd), &ov, &bytes, FALSE)) {
+                return false;
+            }
+            if (bytes == 0) return false;  // 对端关闭
+            received += bytes;
+            continue;
+        }
+        if (WSAGetLastError() != WSA_IO_PENDING) {
             return false;
         }
         if (!overlapped_detail::wait_overlapped(fd, ov, deadline, timed_out)) {

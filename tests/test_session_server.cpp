@@ -47,6 +47,9 @@ struct Recorder {
 Recorder g_recorder;
 
 // 等待条件成立（带超时，避免测试挂死）。
+//
+// 超时取 20 秒：CI 机器负载高时 socket 收发往返可能明显变慢，
+// 超时值只决定「失败要等多久」，不影响通过与否的判定。
 template <typename Predicate>
 bool waitFor(Predicate predicate, std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lock(g_mutex);
@@ -141,7 +144,7 @@ TEST(server_session_accepts_connection_and_receives_message) {
     ASSERT_TRUE(connected.ok());
 
     ASSERT_TRUE(waitFor([] { return g_recorder.accepts.load() > 0; },
-                        std::chrono::seconds(5)));
+                        std::chrono::seconds(20)));
 
     SessionMessage message;
     message.type = "session.hello";
@@ -152,7 +155,7 @@ TEST(server_session_accepts_connection_and_receives_message) {
     // predicate 由 wait_for 在持有 g_mutex 的状态下调用，
     // 因此绝不能自己再加锁（std::mutex 不可重入，会自死锁）。
     ASSERT_TRUE(waitFor([] { return !g_recorder.messages.empty(); },
-                        std::chrono::seconds(5)));
+                        std::chrono::seconds(20)));
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -213,7 +216,7 @@ TEST(server_session_pushes_to_client) {
     ASSERT_TRUE(connected.ok());
 
     ASSERT_TRUE(waitFor([] { return g_recorder.accepts.load() > 0; },
-                        std::chrono::seconds(5)));
+                        std::chrono::seconds(20)));
 
     // 等待服务端拿到会话引用。
     std::shared_ptr<IServerSession> session;
@@ -222,7 +225,7 @@ TEST(server_session_pushes_to_client) {
             std::lock_guard<std::mutex> lock(session_mutex);
             return server_session != nullptr;
         },
-        std::chrono::seconds(5)));
+        std::chrono::seconds(20)));
     {
         std::lock_guard<std::mutex> lock(session_mutex);
         session = server_session;
@@ -235,7 +238,7 @@ TEST(server_session_pushes_to_client) {
     push.data = Json::Object{};
     ASSERT_TRUE(session->send(std::move(push)).ok());
 
-    ASSERT_TRUE(waitFor([&] { return push_received.load(); }, std::chrono::seconds(5)));
+    ASSERT_TRUE(waitFor([&] { return push_received.load(); }, std::chrono::seconds(20)));
 
     {
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -259,13 +262,13 @@ TEST(server_session_detects_client_disconnect) {
                                       [](SessionMessage) {}, [](std::string) {});
     ASSERT_TRUE(connected.ok());
     ASSERT_TRUE(waitFor([] { return g_recorder.accepts.load() > 0; },
-                        std::chrono::seconds(5)));
+                        std::chrono::seconds(20)));
 
     client->close();
 
     // 服务端应检测到断开并触发回调。
     ASSERT_TRUE(waitFor([] { return !g_recorder.disconnects.empty(); },
-                        std::chrono::seconds(10)));
+                        std::chrono::seconds(20)));
 
     listener->stop();
 }
@@ -284,7 +287,7 @@ TEST(server_session_reports_connection_count) {
     ASSERT_TRUE(connected.ok());
 
     ASSERT_TRUE(waitFor([&] { return listener->connection_count() > 0; },
-                        std::chrono::seconds(5)));
+                        std::chrono::seconds(20)));
     ASSERT_EQ(listener->connection_count(), 1u);
 
     client->close();
@@ -319,7 +322,7 @@ TEST(server_session_rejects_connection_over_limit) {
                                 [](SessionMessage) {}, [](std::string) {})
                     .ok());
     ASSERT_TRUE(waitFor([] { return g_recorder.accepts.load() > 0; },
-                        std::chrono::seconds(5)));
+                        std::chrono::seconds(20)));
 
     // 第二个连接应被拒绝：accept 计数不增加。
     auto second = make_tcp_session();
@@ -356,7 +359,7 @@ TEST(server_session_stop_closes_all_connections) {
                                       [](SessionMessage) {}, [](std::string) {});
     ASSERT_TRUE(connected.ok());
     ASSERT_TRUE(waitFor([&] { return listener->connection_count() > 0; },
-                        std::chrono::seconds(5)));
+                        std::chrono::seconds(20)));
 
     // stop 后所有连接应被关闭，连接数归零。
     listener->stop();

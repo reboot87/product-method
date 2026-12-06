@@ -111,6 +111,6 @@ public:
 
 // 创建 TCP 服务端会话监听器。
 std::unique_ptr<IServerSessionListener> make_tcp_server_session_listener(
-    ServerSessionConfig config = {});
+    const ServerSessionConfig& config = {});
 
 } // namespace fw
