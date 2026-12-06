@@ -126,11 +126,19 @@ inline constexpr int kBuildingTileWidthMax = 5;
 inline constexpr int kBuildingTileHeightMin = 3;
 inline constexpr int kBuildingTileHeightMax = 4;
 inline constexpr int kBuiltStructureCount = 11;
-// 装饰性镇民与野兽：固定锚点 + 时间驱动的微小位移。
+// 本地主角：放大绘制并加光环/标签，确保在任何场景里都是视觉焦点。
+inline constexpr int kLocalPlayerScale = 2;
+inline constexpr int kLocalHaloRadius = 18;
+// 装饰性镇民与野兽：环形锚点（避开中心广场）+ 时间驱动的微小位移。
 inline constexpr int kAmbientVillagerCount = 7;
 inline constexpr int kAmbientCritterCount = 6;
+inline constexpr double kAmbientVillagerRing = 8.5;
+inline constexpr double kAmbientCritterRing = 12.0;
 inline constexpr double kAmbientBobAmplitude = 1.6;
 inline constexpr double kAmbientBobSpeed = 1.1;
+// 喷泉偏离出生点，避免遮挡主角。
+inline constexpr double kFountainOffsetX = 3.0;
+inline constexpr double kFountainOffsetY = 3.0;
 // 氛围粒子（萤火虫）：只做视觉，不承载任何游戏状态。
 inline constexpr int kFireflyCount = 26;
 inline constexpr double kFireflyRadius = 9.0;

@@ -619,9 +619,11 @@ struct SdlRenderer::Impl {
         }
         SDL_Texture* fountain = fountain_texture();
         if (fountain != nullptr) {
-            const double sx = origin_x + tile * 0.5;
-            const double sy = origin_y + tile * 1.0;
-            items.push_back(DrawItem{fountain, sx - 32.0, sy - 56.0, 64, 56, 1.0});
+            // 喷泉偏离出生点，避免与主角重叠。
+            const double sx = origin_x + (kFountainOffsetX + 0.5) * tile;
+            const double sy = origin_y + (kFountainOffsetY + 1.0) * tile;
+            items.push_back(DrawItem{fountain, sx - 32.0, sy - 56.0, 64, 56,
+                                     kFountainOffsetY + 1.0});
         }
     }
 
@@ -666,9 +668,12 @@ struct SdlRenderer::Impl {
         const double seconds = std::chrono::duration<double>(
             now.time_since_epoch()).count();
 
+        // 环形分布：围绕广场但避开出生点，主角不再被装饰小人围住。
         for (int i = 0; i < kAmbientVillagerCount; ++i) {
-            const double anchor_x = -6.0 + (i % 4) * 3.6;
-            const double anchor_y = -4.0 + (i / 4) * 4.2;
+            const double angle = i * kPi * 2.0 / static_cast<double>(kAmbientVillagerCount) +
+                                 kPi / static_cast<double>(kAmbientVillagerCount);
+            const double anchor_x = std::cos(angle) * kAmbientVillagerRing;
+            const double anchor_y = std::sin(angle) * kAmbientVillagerRing * 0.6;
             const double phase = seconds * kAmbientBobSpeed + i * kPi / 3.0;
             const double bob = std::sin(phase) * kAmbientBobAmplitude / tile;
             SDL_Texture* texture = ambient_texture(false, i);
@@ -680,8 +685,10 @@ struct SdlRenderer::Impl {
                                      kCharacterPixels, anchor_y + 0.9});
         }
         for (int i = 0; i < kAmbientCritterCount; ++i) {
-            const double anchor_x = -5.0 + i * 1.9;
-            const double anchor_y = 3.2 + (i % 3) * 1.4;
+            const double angle = i * kPi * 2.0 / static_cast<double>(kAmbientCritterCount) +
+                                 kPi / 5.0;
+            const double anchor_x = std::cos(angle) * kAmbientCritterRing;
+            const double anchor_y = std::sin(angle) * kAmbientCritterRing * 0.55;
             const double phase = seconds * kAmbientBobSpeed * 1.4 + i;
             const double bob = std::sin(phase) * kAmbientBobAmplitude / tile;
             SDL_Texture* texture = ambient_texture(true, i);
@@ -697,8 +704,10 @@ struct SdlRenderer::Impl {
     void collect_entities(const WorldState& world, const Camera& camera,
                           std::vector<DrawItem>& items) {
         for (const EntityState& entity : world.entities()) {
-            if (!entity.local && world.visible_ids().count(entity.id) == 0) continue;
-            SDL_Texture* texture = character_texture(entity.class_id, entity.local);
+            // 本地主角单独画在最上层（放大 + 光环 + 标签），不进 y 排序队列。
+            if (entity.local) continue;
+            if (world.visible_ids().count(entity.id) == 0) continue;
+            SDL_Texture* texture = character_texture(entity.class_id, false);
             if (texture == nullptr) continue;
             const double sx = camera.world_to_screen_x(entity.render_x, width);
             const double sy = camera.world_to_screen_y(entity.render_y, height);
@@ -706,6 +715,43 @@ struct SdlRenderer::Impl {
                                      sy - kCharacterPixels + 4, kDefaultTilePixels,
                                      kCharacterPixels, entity.render_y});
         }
+    }
+
+    // 本地主角：2 倍尺寸 + 脚下光环 + 头顶"你"标签，单独绘制在全部实体之上，
+    // 保证任何场景里都是视觉焦点。这里只做渲染，不触碰任何权威状态。
+    void draw_local_player(const WorldState& world, const Camera& camera) {
+        const EntityState* local = world.find_entity(world.local_player_id());
+        if (local == nullptr) return;
+        const int dw = kDefaultTilePixels * kLocalPlayerScale;
+        const int dh = kCharacterPixels * kLocalPlayerScale;
+        const double cx = camera.world_to_screen_x(local->render_x, width);
+        const double foot_y = camera.world_to_screen_y(local->render_y, height);
+        const int ix = static_cast<int>(cx);
+        const int iy = static_cast<int>(foot_y);
+
+        // 脚下光环：先填充半透明圆盘，再描外圈。
+        fill_circle(ix, iy - 2, kLocalHaloRadius, color(kColorGlowLocal));
+        circle_px_draw(ix, iy - 2, kLocalHaloRadius, color(kColorLocal));
+        circle_px_draw(ix, iy - 2, kLocalHaloRadius - 3, color(kColorGlowLocal));
+
+        SDL_Texture* texture = character_texture(local->class_id, true);
+        if (texture != nullptr) {
+            const SDL_Rect dst{ix - dw / 2, iy - dh + kLocalPlayerScale * 4, dw, dh};
+            SDL_RenderCopy(renderer, texture, nullptr, &dst);
+        }
+        // 头顶标签：明确标识这是"你"。
+        const int label_w = 44;
+        const SDL_Rect label{ix - label_w / 2, iy - dh - 16, label_w, 15};
+        round_panel(label, SDL_Color{10, 22, 34, 220}, color(kColorLocal));
+        draw_text(label.x + 6, label.y + 1, "你 · Lv" +
+                  std::to_string(world.ui().level), color(kColorGold),
+                  kSmallFontPointSize, true);
+        // 主角血条单独画，放大以匹配体型。
+        const SDL_Rect bar{ix - 20, label.y + label.h + 1, 40, 5};
+        fill_rect(bar, color(kColorHpBackground));
+        fill_rect(SDL_Rect{bar.x, bar.y, static_cast<int>(bar.w * 0.85), bar.h},
+                  color(kColorHpForeground));
+        outline_rect(bar, color(kColorOutline));
     }
 
     void draw_sorted_items(std::vector<DrawItem>& items) {
@@ -721,9 +767,11 @@ struct SdlRenderer::Impl {
     }
 
     void draw_entity_labels(const WorldState& world, const Camera& camera) {
-        // 只有服务端权威实体显示血条与 ID：装饰实体刻意不在此列。
+        // 只有服务端权威的远程实体显示血条与 ID；本地主角由 draw_local_player 单独绘制，
+        // 装饰实体刻意不在此列。
         for (const EntityState& entity : world.entities()) {
-            if (!entity.local && world.visible_ids().count(entity.id) == 0) continue;
+            if (entity.local) continue;
+            if (world.visible_ids().count(entity.id) == 0) continue;
             const double sx = camera.world_to_screen_x(entity.render_x, width);
             const double sy = camera.world_to_screen_y(entity.render_y, height);
             const SDL_Rect bar{static_cast<int>(sx) - 14,
@@ -732,10 +780,8 @@ struct SdlRenderer::Impl {
             fill_rect(SDL_Rect{bar.x, bar.y, static_cast<int>(bar.w * 0.85), bar.h},
                       color(kColorHpForeground));
             outline_rect(bar, color(kColorOutline));
-            if (!entity.local) {
-                draw_text(static_cast<int>(sx) - 12, bar.y - 14,
-                          std::to_string(entity.id), color(kColorDim), kSmallFontPointSize);
-            }
+            draw_text(static_cast<int>(sx) - 12, bar.y - 14,
+                      std::to_string(entity.id), color(kColorDim), kSmallFontPointSize);
         }
     }
 
@@ -1147,6 +1193,7 @@ fw::Result<void> SdlRenderer::render(const WorldState& world, const Camera& came
     impl_->collect_entities(world, camera, items);
     impl_->draw_sorted_items(items);
     impl_->draw_entity_labels(world, camera);
+    impl_->draw_local_player(world, camera);
     impl_->draw_fireflies(camera, now);
     impl_->draw_effects(world, camera, now);
     impl_->draw_hud(world, camera, ui);
