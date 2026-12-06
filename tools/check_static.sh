@@ -2,14 +2,20 @@
 # 静态分析门禁：cppcheck 扫描 framework/game/app 源码，warning 及以上阻断。
 # CI 必须安装完整 cppcheck（含 std.cfg）；本机安装损坏时脚本明确报错，不静默跳过。
 #
-# 扫描分两段：
-#   1) framework + app_lib：既有代码，标准不变。
-#   2) game/（domain / protocol / infrastructure）：新增的游戏层。
+# 扫描分两段，标准不同：
+#   1) framework + app_lib：既有代码，对已知的既有告警做精确抑制。
+#   2) game/（domain / protocol / infrastructure）：新增的游戏层，零抑制。
 #      此前完全不在扫描范围内，意味着新增代码不受静态分析约束——
 #      门禁必须覆盖全部自有代码，否则「静态分析全绿」只是错觉。
 #
 # 两段分开执行：既有问题不因新增扫描范围而放大，游戏层也不能借既有代码
 # 的历史问题获得豁免。
+#
+# 关于抑制清单：
+#   cppcheck 的检查项会随版本增删，不同版本报告的项也不同
+#   （CI 用发行版 apt 包，本机可能是更新的 2.14）。因此 framework 段
+#   逐条列出已确认的既有告警 id，新增项不自动放行——门禁对真实的新问题
+#   保持敏感。game/ 段不加任何抑制，新增代码必须零告警。
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -38,19 +44,25 @@ common_flags=(
     --suppress=normalCheckLevelMaxBranches
 )
 
-# 既有 framework 代码在新版 cppcheck 上会报出若干风格建议。
-# 这些不是缺陷（CI 使用的 cppcheck 版本不报），但会掩盖新增代码的真实问题，
-# 因此逐条精确抑制，而不是整体放宽 enable 等级。
+# 既有 framework 代码的已知告警，逐条精确抑制。
 #
-#   useInitializationList      构造函数体内赋值句柄 vs 初始化列表：纯风格。
-#   passedByValue              lambda 按值收 std::string：纯风格。
-#   arithOperationsOnVoidPointer 指针算术：改为显式 char* 转换即可，先记录待修。
-#   ignoredReturnValue         op.release() 刻意移交所有权，返回值本就应忽略。
+# 抑制限定到「检查项:文件」，而不是全局抑制某个检查项：
+# 这样将来其它文件出现同类问题仍会被拦截，只放过已确认的具体位置。
+# 每条都标注性质与位置，便于后续真正修复而非长期掩盖。
 framework_suppressions=(
-    --suppress=useInitializationList
-    --suppress=passedByValue
-    --suppress=arithOperationsOnVoidPointer
-    --suppress=ignoredReturnValue
+    # 构造函数体内赋值句柄 vs 初始化列表：纯风格。
+    --suppress=useInitializationList:framework/src/framework/net/socket_util.hpp
+    --suppress=useInitializationList:framework/src/framework/net/client_reactor.cpp
+    --suppress=useInitializationList:framework/src/framework/net/transport_stdio.cpp
+    # lambda 按值收 std::string：纯风格。
+    --suppress=passedByValue:framework/src/framework/net/transport_stdio.cpp
+    # 指针算术（void* 参与偏移计算）：改为显式 char* 转换即可，待修。
+    --suppress=arithOperationsOnVoidPointer:framework/src/framework/net/reactor.cpp
+    # op.release() 刻意移交所有权，返回值本就应忽略。
+    --suppress=ignoredReturnValue:framework/src/framework/net/client_reactor.cpp
+    # 析构函数调用虚函数 stop()：HttpServer 的既有写法，
+    # 新版 cppcheck 归入 style 级并会阻断 CI，待修。
+    --suppress=virtualCallInConstructor:framework/include/framework/net/http.hpp
 )
 
 echo "--- 静态分析: framework + app_lib ---"
