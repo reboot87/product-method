@@ -188,15 +188,39 @@ docs/adr/                   架构决策记录
 
 ## 8. 实施顺序（标准先行）
 
-1. **门禁搭建**：CI 矩阵、静态分析、覆盖率、sanitizer、include 图检查、数值硬编码 grep 门禁。先让门禁跑起来，后续每一行代码都在门禁下产生。
-2. **环境验证**：SDL2 vendor 化（三平台）+ SQLite + 三平台构建通过。
-3. **会话层**：framework `session.hpp/.cpp` + 全套单测/契约测试。
-4. **领域模型**：5 职业、装备、战斗、经验、任务、国战规则，纯逻辑 + 高覆盖单测。
-5. **协议与配置**：消息 schema、版本化、配置导出与校验工具。
-6. **服务端**：组合根、逻辑帧、AOI、SQLite 仓储、审计、可观测性、五条主链路。
-7. **客户端**：完整 SDL2 客户端（渲染/输入/音频/UI/网络重连），与服务端契约测试打通。
-8. **容量与安全**：500 人同屏容量测试、混沌测试、速率限制与输入校验验证。
-9. **运维交付**：Docker 镜像、部署/回滚脚本、备份恢复演练、运维手册与 ADR。
+> 进度标记：✅ 已完成并通过全部门禁；⬜ 未开始。
+
+1. ✅ **门禁搭建**：CI 矩阵、静态分析、覆盖率、sanitizer、include 图检查、数值硬编码 grep 门禁。先让门禁跑起来，后续每一行代码都在门禁下产生。
+2. ⬜ **环境验证**：SDL2 vendor 化（三平台）+ SQLite + 三平台构建通过。
+3. ✅ **会话层**：framework `session.hpp/.cpp` + 全套单测/契约测试。
+4. ✅ **领域模型**：5 职业、装备、战斗、经验、任务、国战规则，纯逻辑 + 高覆盖单测。
+5. ✅ **协议与配置**：消息 schema、版本化、配置导出与校验工具。
+6. ⬜ **服务端**：组合根、逻辑帧、AOI、SQLite 仓储、审计、可观测性、五条主链路。
+7. ⬜ **客户端**：完整 SDL2 客户端（渲染/输入/音频/UI/网络重连），与服务端契约测试打通。
+8. ⬜ **容量与安全**：500 人同屏容量测试、混沌测试、速率限制与输入校验验证。
+9. ⬜ **运维交付**：Docker 镜像、部署/回滚脚本、备份恢复演练、运维手册与 ADR。
+
+### 8.1 第 5 步交付明细（协议与配置）
+
+| 交付物 | 位置 | 说明 |
+|--------|------|------|
+| 协议 schema | `game/protocol/` | 消息类型、字段类型、必填性、取值范围、枚举白名单；服务端与客户端共用 |
+| 协议版本化 | `game/protocol/protocol_version.hpp` | major/minor 兼容性判定，握手期协商，不兼容时明确报错而非中途崩溃 |
+| 帧编解码 | `game/protocol/protocol_frame.{hpp,cpp}` | TCP/UDP 两种帧格式；未知消息类型与非法字段一律拒绝 |
+| 输入校验 | `game/protocol/message_schema.cpp` | 越界、类型错、缺字段、未知字段、枚举越权全部拒绝并给出具体原因 |
+| 契约黄金文件 | `config/protocol/protocol_contract.txt` | 行式格式，字段变更在 git diff 中逐行可见；由工具生成 |
+| 配置导出 | `game/infrastructure/config_exporter.{hpp,cpp}` | 服务端与客户端共用同一份导出结果，含 SHA-256 指纹 |
+| 导出工具 | `tools/config_tool_main.cpp` | `export` / `verify` / `protocol` 三个子命令 |
+| 契约测试 | `tests/test_game_protocol.cpp` | schema 完整性、版本兼容、编解码往返、输入校验边界 |
+| 导出测试 | `tests/test_game_config_export.cpp` | 可复现性、产物自洽性、过期检出、黄金文件一致性 |
+| 文档 | `docs/PROTOCOL.md`、`docs/adr/0001-protocol-schema-single-source.md` | 协议契约与架构决策记录 |
+
+新增质量门禁：
+
+- `tools/verify_artifacts.sh`：CI 校验黄金文件与源码/配置一致。
+- `tools/check_architecture.sh`：扩展为同时守护 `game/protocol` 不得依赖 `game/domain` 与任何 IO/网络层。
+- `tools/check_static.sh`：扫描范围扩展至 `game/`（此前新增游戏代码完全不在静态分析范围内）。
+
 
 ---
 

@@ -54,12 +54,21 @@ add_executable(unit_game_domain
 )
 target_link_libraries(unit_game_domain PRIVATE app_lib framework game_domain)
 
-# 游戏配置组：配置表加载与引用完整性校验（依赖 infrastructure 层）。
+# 游戏配置组：配置表加载、引用完整性校验与导出产物一致性。
 add_executable(unit_game_config
     ${TEST_COMMON_SOURCES}
     test_game_config.cpp
+    test_game_config_export.cpp
 )
-target_link_libraries(unit_game_config PRIVATE app_lib framework game_domain game_infrastructure)
+target_link_libraries(unit_game_config PRIVATE app_lib framework game_domain game_infrastructure game_protocol)
+
+# 协议契约组：消息 schema、版本兼容性、帧编解码与输入校验。
+# 独立成组：协议是服务端与客户端共享的契约，回归时需要单独定位。
+add_executable(unit_game_protocol
+    ${TEST_COMMON_SOURCES}
+    test_game_protocol.cpp
+)
+target_link_libraries(unit_game_protocol PRIVATE app_lib framework game_protocol)
 
 # 集成组：端到端集成用例。
 add_executable(unit_integration
@@ -76,6 +85,7 @@ foreach(test_target
         unit_concurrency
         unit_game_domain
         unit_game_config
+        unit_game_protocol
         unit_integration)
     # L1 并发回归需要直连 reactor 构造空回调请求（公共 API 做不到）。
     target_include_directories(${test_target} PRIVATE ../framework/src)
@@ -147,6 +157,7 @@ register_robust_test(unit_core unit_core --stdio-helper=$<TARGET_FILE:stdio_rpc_
 register_robust_test(unit_concurrency unit_concurrency --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_domain unit_game_domain --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_config unit_game_config --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_protocol unit_game_protocol --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_integration unit_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 
 # 传输与并发组涉及真实 socket 与 16×50 压测，给足超时（含重试余量）。

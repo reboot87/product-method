@@ -65,6 +65,12 @@ jobs:
       - name: Test
         run: ctest --test-dir build/${{ matrix.preset }} --output-on-failure -j 1
 
+      # 黄金文件一致性已有 ctest 内的用例守护（unit_game_protocol 与
+      # unit_game_config）。下面这一步给出更直观的失败原因。
+      - name: Verify golden artifacts are up to date
+        shell: bash
+        run: bash tools/verify_artifacts.sh build/${{ matrix.preset }}
+
       - name: Verify Linux dual backend defaults
         if: runner.os == 'Linux'
         timeout-minutes: 20

@@ -22,14 +22,13 @@ violations=0
 # 排除行内注释与默认成员初始化 `int xxx{123};`
 pattern='(^|[^A-Za-z0-9_."'"'"'])[0-9]{2,}([^A-Za-z0-9_]|$)'
 
-# 豁免文件：算法常量与配置缺省兜底集中在 constants.hpp，
+# 豁免文件：算法常量、协议结构性常量与配置缺省兜底集中在各层的 constants.hpp，
 # 它们不是可调平衡性数值，不应进配置表。
-exempt="game/domain/include/game/domain/constants.hpp"
-
+# 按 basename 豁免，协议层新增 constants.hpp 时自动生效。
 while IFS= read -r file; do
-    case "$exempt" in
-        *"$file"*) continue ;;
-    esac
+    if [ "$(basename "$file")" = "constants.hpp" ]; then
+        continue
+    fi
     # 去掉整行注释与行尾注释后的有效代码
     code="$(sed -e 's://.*::' "$file" | grep -v '^\s*//' || true)"
     # 去掉默认成员初始化 {数字}

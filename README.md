@@ -142,8 +142,10 @@ shared      (Result / Error / Log / Config) ← 所有层可用
 include/app/          所有头文件，按层分目录
 src/                  实现文件，与 include 一一对应
 apps/                 组合根：cli_main.cpp / server_main.cpp
-game/                 游戏领域层（domain 纯逻辑 / infrastructure 配置与存储）
+game/                 游戏层（domain 纯逻辑 / protocol 协议契约 / infrastructure 配置与存储）
 config/game/          游戏配置表（职业、技能、装备、成长、战斗、国战）
+config/protocol/      协议契约黄金文件（生成物，勿手工编辑）
+docs/                 协议契约文档与架构决策记录（ADR）
 tests/                零依赖测试框架 + 按用例组拆分的测试二进制
 templates/            新增实体/用例/控制器的填写模板
 config/               配置文件（环境变量可覆盖）
@@ -151,6 +153,34 @@ docker/               多阶段构建 Dockerfile
 .github/workflows/    CI
 cmake/                编译警告、Sanitizer 配置、稳健测试运行器
 third_party/vendor/   SDL2 / SQLite 锁定版本归档（SHA256 校验，构建时自动解包）
+```
+
+## 游戏层（MMORPG）
+
+在通用框架之上，`game/` 承载征途类国战 MMORPG 的领域实现，按技术方案
+`GAME_TECH_PLAN.md` 分层：
+
+| 目录 | 职责 | 依赖约束 |
+|------|------|----------|
+| `game/domain/` | 属性、职业、技能、战斗、装备、成长、任务、国战、AOI、A* | 纯逻辑，零 IO、零网络依赖 |
+| `game/protocol/` | 消息 schema、协议版本化、帧编解码、输入校验 | 只依赖 framework 纯数据组件，**不依赖 game/domain** |
+| `game/infrastructure/` | 配置表加载与导出、持久化实现 | 依赖 domain 与 protocol |
+
+依赖方向由 `tools/check_architecture.sh` 强制，游戏数值硬编码由
+`tools/check_hardcoded_numbers.sh` 拦截。
+
+**协议契约**：服务端与客户端共用 `game/protocol/` 的同一份定义，
+黄金文件 `config/protocol/protocol_contract.txt` 由工具生成，
+字段变更未同步更新即测试失败。详见 **[docs/PROTOCOL.md](docs/PROTOCOL.md)**。
+
+**配置导出**：服务端与客户端共用同一份导出产物
+`config/game/game_config.export.json`（含 SHA-256 指纹，可即时发现版本错配）：
+
+```bash
+cmake --build build/release
+./build/release/bin/game-config-tool export  --config config/game --out config/game/game_config.export.json
+./build/release/bin/game-config-tool verify  --config config/game --artifact config/game/game_config.export.json
+./build/release/bin/game-config-tool protocol --out config/protocol/protocol_contract.txt
 ```
 
 ## 关键设计决策

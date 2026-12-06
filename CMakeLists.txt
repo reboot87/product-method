@@ -36,6 +36,7 @@ add_library(framework STATIC
     framework/src/framework/core/process.cpp
     framework/src/framework/core/worker_pool.cpp
     framework/src/framework/serial/json.cpp
+    framework/src/framework/serial/sha256.cpp
     framework/src/framework/net/http.cpp
     framework/src/framework/net/codec.cpp
     framework/src/framework/net/router.cpp
@@ -78,6 +79,20 @@ else()
     target_link_libraries(framework PUBLIC Threads::Threads)
 endif()
 
+# ============ game_protocol：协议契约层（服务端与客户端共享） ============
+# 只依赖 framework 的纯数据组件（Json / Result），不依赖网络层与 IO，
+# 因此客户端可以在不引入服务端领域实现的前提下复用协议定义。
+add_library(game_protocol STATIC
+    game/protocol/src/message_schema.cpp
+    game/protocol/src/message_type.cpp
+    game/protocol/src/protocol_frame.cpp
+    game/protocol/src/protocol_version.cpp
+)
+target_include_directories(game_protocol PUBLIC game/protocol/include)
+target_link_libraries(game_protocol PUBLIC framework)
+apply_project_warnings(game_protocol)
+apply_sanitizers(game_protocol)
+
 # ============ game_domain：游戏领域模型（纯逻辑，禁止任何 IO 依赖） ============
 # 依赖方向由 tools/check_architecture.sh 强制：不得包含 framework/net、SDL、IO 头。
 add_library(game_domain STATIC
@@ -100,11 +115,19 @@ apply_sanitizers(game_domain)
 # ============ game_infrastructure：配置表加载与持久化实现（依赖 framework） ============
 add_library(game_infrastructure STATIC
     game/infrastructure/src/config_loader.cpp
+    game/infrastructure/src/config_exporter.cpp
 )
 target_include_directories(game_infrastructure PUBLIC game/infrastructure/include)
-target_link_libraries(game_infrastructure PUBLIC game_domain framework)
+target_link_libraries(game_infrastructure PUBLIC game_domain game_protocol framework)
 apply_project_warnings(game_infrastructure)
 apply_sanitizers(game_infrastructure)
+
+# ============ game-config-tool：配置导出与协议 schema 导出工具 ============
+# 用法见 tools/config_tool_main.cpp 顶部注释。
+add_executable(game-config-tool tools/config_tool_main.cpp)
+target_link_libraries(game-config-tool PRIVATE game_infrastructure game_protocol framework)
+apply_project_warnings(game-config-tool)
+apply_sanitizers(game-config-tool)
 
 # ============ app_lib：示例业务（Task），依赖 framework ============
 add_library(app_lib STATIC

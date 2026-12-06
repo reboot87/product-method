@@ -1,0 +1,32 @@
+# 协议契约（由 game-config-tool protocol 生成，请勿手工编辑）
+# 协议版本: 1.0
+# 字段语法: <名称>:<类型>! 必填 / ? 可选；数值 <min>..<max>；字符串 <=<长度>；数组 <=<元素数>[]；枚举 {a|b}
+session.hello client_to_server session version_major:uint32! 0..4294967295 version_minor:uint32! 0..4294967295 client_build:string? <=32
+session.hello_ok server_to_client session version_major:uint32! 0..4294967295 version_minor:uint32! 0..4294967295 tick_rate:uint32! 1..240
+session.error server_to_client session code:uint32! 0..4294967295 message:string! <=128
+session.login client_to_server session account:string! <=64 token:string! <=256
+session.login_result server_to_client session player_id:uint64! 0..1099511627775 account:string! <=64
+session.logout both session reason:string? <=128
+move.request client_to_server movement target_x:int64! -1000000..1000000 target_y:int64! -1000000..1000000
+move.update server_to_client movement entity_id:uint64! 0..1099511627775 x:int64! -1000000..1000000 y:int64! -1000000..1000000 tick:uint64! 0..1099511627775
+aoi.enter server_to_client movement entity_ids:uint64[]! 0..1099511627775 <=512[]
+aoi.leave server_to_client movement entity_ids:uint64[]! 0..1099511627775 <=512[]
+combat.cast_request client_to_server combat skill_id:uint32! 0..65535 target_entity_id:uint64! 0..1099511627775
+combat.cast_result server_to_client combat skill_id:uint32! 0..65535 accepted:bool! reason:string? <=128
+combat.damage server_to_client combat source_id:uint64! 0..1099511627775 target_id:uint64! 0..1099511627775 damage:int64! 0..100000000 critical:bool!
+item.pickup_request client_to_server item entity_id:uint64! 0..1099511627775
+item.pickup_result server_to_client item entity_id:uint64! 0..1099511627775 success:bool!
+item.inventory_snapshot server_to_client item item_ids:uint64[]! 0..1099511627775 <=512[] silver:int64! 0..1000000000000 capacity:uint32! 0..200
+item.equip_request client_to_server item item_id:uint64! 0..1099511627775 slot:enum! {weapon|helmet|armor|necklace|ring1|ring2|shoes|bracers|belt|mount}
+item.unequip_request client_to_server item item_id:uint64! 0..1099511627775
+item.upgrade_request client_to_server item item_id:uint64! 0..1099511627775 target_star:uint32! 1..15
+quest.accept_request client_to_server quest quest_id:uint32! 0..65535
+quest.progress server_to_client quest quest_id:uint32! 0..65535 objective_index:uint32! 0..4294967295 current:int64! 0..1000000 required:int64! 0..1000000
+quest.submit_request client_to_server quest quest_id:uint32! 0..65535
+quest.complete server_to_client quest quest_id:uint32! 0..65535 experience:int64! 0..1000000000000 silver:int64! 0..1000000000000 level:uint32! 0..1000
+chat.send client_to_server social channel:enum! {world|current|party|guild|nation|private} text:string! <=256
+chat.broadcast server_to_client social channel:enum! {world|current|party|guild|nation|private} sender_name:string! <=32 text:string! <=256
+war.score_snapshot server_to_client war wei_score:int64! 0..1000000000000 shu_score:int64! 0..1000000000000 wu_score:int64! 0..1000000000000 phase:enum! {idle|signup|battle|settled} tick:uint64! 0..1099511627775
+war.contribute client_to_server war target_id:uint64! 0..1099511627775 action:enum! {attack|capture|assist}
+war.objective_state server_to_client war objective_id:uint32! 0..65535 owner:enum! {neutral|wei|shu|wu} progress:int64! 0..1000000
+war.result server_to_client war winner:enum! {wei|shu|wu|draw} duration_ms:uint64! 0..4102444800000 personal_contribution:int64! 0..1000000000000
