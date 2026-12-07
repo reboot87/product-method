@@ -88,6 +88,10 @@ enum class MessageType : std::uint16_t {
     WarContribute,
     WarObjectiveState,
     WarResult,
+
+    // ---- 批量同步（500 人同屏的消息合并，方案 6.2）----
+    // 追加在枚举末尾，避免改变已有消息类型的数值编号（协议兼容性）。
+    MoveSnapshot,
 };
 
 // 枚举的流式输出：便于日志、测试断言与协议调试。

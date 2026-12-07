@@ -30,9 +30,16 @@ inline constexpr std::uint32_t kDefaultMoveTicksPerSecond = 120;
 // 到达判定阈值（世界单位）：距离小于该值即吸附到目标并停止推进。
 inline constexpr double kMoveArrivalEpsilon = 0.5;
 // 位置广播间隔（tick 数）：每 N 帧推一次中间位置。
-// 120 tick/s 下每 4 帧约 33ms，既能看到连续移动，又避免每帧都发消息
-// 造成广播风暴（500 人同屏时尤其关键）。到达帧无条件广播。
-inline constexpr std::uint64_t kMoveBroadcastIntervalTicks = 4;
+// 120 tick/s 下每 15 帧约 125ms（8Hz 位置同步）——这是 500 人同屏的
+// 工程折中：低于此频率会看到跳变，高于此频率会让 O(n²) 广播风暴拖垮 tick。
+// 客户端用插值平滑 8Hz 采样点，视觉上仍是连续移动。到达帧无条件广播。
+inline constexpr std::uint64_t kMoveBroadcastIntervalTicks = 15;
+// 单条批量快照最多携带的实体数：超过时按实体 ID 顺序截断，
+// 防止异常场景下一个快照塞满 500 个实体导致帧耗时飙升。
+inline constexpr std::size_t kMaxSnapshotEntities = 24;
+// 单 tick 最多参与广播的实体数：把 O(n²) 的快照构造开销摊到多帧。
+// 500 人同屏时每帧只广播一部分实体，轮转覆盖，tick 延迟保持有界。
+inline constexpr std::size_t kMaxBroadcastEntitiesPerTick = 8;
 
 // 会话心跳间隔：服务端多久主动发一次 ping。
 inline constexpr std::int64_t kHeartbeatIntervalMs = 5000;
@@ -90,5 +97,22 @@ inline std::vector<double> messageLatencyBuckets() {
 inline std::vector<double> dbLatencyBuckets() {
     return {0.5, 1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 500.0};
 }
+
+// 广播延迟的桶边界（毫秒）。
+// 方案 6.1 的验收线是「广播 P99 < 50ms」，因此在 50 附近细分，
+// 一旦 P99 落到 50 以上的桶即可直接判定不达标。
+inline std::vector<double> broadcastLatencyBuckets() {
+    return {1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0};
+}
+
+// 安全违规的审计类型名（越界输入、未知消息、未登录访问、速率超限等）。
+inline constexpr const char* kSecurityViolationAuditName = "security_violation";
+
+// 会话心跳的运行参数默认值：测试可用 ServerConfig 覆盖为短时长。
+inline constexpr std::int64_t kDefaultHeartbeatIntervalMs = 5000;
+inline constexpr std::int64_t kDefaultHeartbeatTimeoutMs = 15000;
+
+// 异步落库线程的批量写间隔（毫秒）：位置更新按此周期批量写 SQLite。
+inline constexpr std::int64_t kPersistenceBatchMs = 20;
 
 } // namespace game::server

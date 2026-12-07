@@ -193,6 +193,17 @@ third_party/vendor/   SDL2 / SQLite 锁定版本归档（SHA256 校验，构建�
 ./build/release/bin/game-client --endpoint tcp://127.0.0.1:8080 --account hero --token dev
 ```
 
+**容量与安全门禁**（第 8 步）：`game-capacity-probe` 用单线程 poll 复用驱动
+500 个虚拟玩家，验证 tick P99 < 16.6ms、广播 P99 < 50ms、零崩溃：
+
+```bash
+bash tools/capacity_gate.sh                        # 500 人 30 秒冒烟
+bash tools/capacity_gate.sh --duration 1800        # 完整 30 分钟验收
+```
+
+混沌与安全测试（`ctest` 中的 `unit_game_chaos` / `unit_game_security`）覆盖 30% 丢包、
+高延迟、服务端重启存档不丢、客户端强杀无状态泄漏、token 会话接管、心跳超时与越界断线审计。
+
 CI/无显示器环境可跑真实客户端进程自测（连接真实服务端完成握手→登录→移动）：
 
 ```bash

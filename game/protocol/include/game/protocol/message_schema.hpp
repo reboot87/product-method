@@ -30,6 +30,7 @@ enum class FieldType : std::uint8_t {
     String,
     Enum,
     Uint64Array,
+    Int64Array,
 };
 
 // 单个字段的约束。

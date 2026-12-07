@@ -57,6 +57,8 @@ struct SessionInfo {
     std::string peer_ip;
     std::string account;
     std::uint64_t player_id{0};
+    // 登录 token 的绑定键（账号 + SHA-256 摘要，绝不保存明文 token）。
+    std::string token_key;
     SessionState state{SessionState::Connected};
     std::chrono::steady_clock::time_point connected_at{};
 };
@@ -67,6 +69,9 @@ struct SessionInfo {
 class SessionRegistry {
 public:
     explicit SessionRegistry(RateLimitConfig config = {}) : config_(config) {}
+
+    // 计算 token 摘要（供组合根写审计时用，不暴露明文）。
+    static std::string hashToken(const std::string& token);
 
     // 注册一个新会话。返回 false 表示 IP 连接数超限。
     bool register_session(std::uint64_t session_id, const std::string& peer_ip);
@@ -80,7 +85,19 @@ public:
     // 查询会话信息。不存在返回 false。
     bool find(std::uint64_t session_id, SessionInfo* out) const;
 
-    // 绑定登录态：session -> (account, player_id)。
+    // 绑定登录态：session -> (account, player_id, token)。
+    //
+    // token 与「账号 + 会话」绑定：同一账号的同一 token 只允许一个在线会话。
+    // 若该账号 token 已被旧会话占用，新会话接管——返回旧会话 ID 供组合根踢下线，
+    // 这正是重连语义（旧连接尚未走完断线回调时，新连接应能立即接管）。
+    // 不同账号使用相同 token 字符串不算冲突（token 只是账号凭证，不是全局 ID）。
+    //
+    // 返回 false 表示会话不存在。displaced_session_id 非 0 表示被接管的旧会话。
+    bool authenticate(std::uint64_t session_id, const std::string& account,
+                      std::uint64_t player_id, const std::string& token,
+                      std::uint64_t* displaced_session_id = nullptr);
+
+    // 兼容旧调用：无 token 的登录（仅单测使用，生产登录必须走带 token 版本）。
     bool authenticate(std::uint64_t session_id, const std::string& account,
                       std::uint64_t player_id);
 
@@ -117,6 +134,12 @@ private:
     std::unordered_map<std::uint64_t, RateState> rates_;
     // IP -> 连接数。
     std::unordered_map<std::string, std::size_t> ip_counts_;
+    // 账号+token 摘要 -> 绑定的会话 ID（在线期间唯一）。
+    // 用账号与 token 的组合做键：不同账号共用同一 token 字符串互不干扰。
+    std::unordered_map<std::string, std::uint64_t> token_sessions_;
+    // player_id -> session_id 反向索引：AOI 广播要按玩家找会话，
+    // 线性扫描 sessions_ 在 500 人同屏时会退化成 O(n²)，必须用哈希索引。
+    std::unordered_map<std::uint64_t, std::uint64_t> player_sessions_;
 };
 
 } // namespace game::server

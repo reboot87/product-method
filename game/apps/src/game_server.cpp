@@ -1,5 +1,6 @@
 #include "game/apps/game_server.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <thread>
 
@@ -62,15 +63,31 @@ fw::Result<void> GameServer::start() {
     }
     repository_ = std::move(repository.value());
 
+    // 2a) 启动异步落库线程：逻辑帧只入队，DB IO 在独立线程批量执行。
+    persistence_stopping_.store(false, std::memory_order_release);
+    persistence_thread_ = std::thread([this] { persistence_loop(); });
+
     // 3) 绑定业务用例。
     bindHandlers();
 
     // 4) 逻辑帧回调：把入站消息交给分发器。
     tick_loop_.set_handler([this](const InboundMessage& message, TickLoop::TickContext& ctx) {
         metrics_.add_messages_received();
-        const auto outcome = dispatcher_.dispatch(message, ctx);
+        // 消息延迟：入队时刻由 push() 填充，这里观测「入队 -> 处理」的耗时。
+        if (message.enqueued_at != std::chrono::steady_clock::time_point{}) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now() - message.enqueued_at)
+                                     .count();
+            metrics_.message_latency().observe(
+                static_cast<double>(elapsed) / game::server::kMicrosPerMilli);
+        }
+        std::string violation;
+        const auto outcome = dispatcher_.dispatch(message, ctx, &violation);
         if (outcome != DispatchOutcome::Ok) {
             metrics_.add_messages_rejected();
+        }
+        if (!violation.empty()) {
+            record_violation(message.session_id, violation);
         }
     });
 
@@ -78,14 +95,18 @@ fw::Result<void> GameServer::start() {
     tick_loop_.set_tick_action(
         [this](TickLoop::TickContext& ctx) { advance_movements(ctx); });
 
-    // 4b) 帧末观测：记录 tick 处理延迟（方案 6.1 的 P99 < 16.6ms 指标）。
+    // 4b) 帧末观测：记录 tick 处理延迟（方案 6.1 的 P99 < 16.6ms 指标），
+    // 刷新瞬时仪表，并在广播完成后统一断开本帧违规会话。
     tick_loop_.set_observer([this](std::uint64_t, std::int64_t duration_us) {
         metrics_.tick_latency().observe(static_cast<double>(duration_us) /
                                             game::server::kMicrosPerMilli);
+        refresh_gauges();
+        flush_disconnects();
     });
 
     // 5) 帧末广播：把本帧产出的消息写回各会话。
     tick_loop_.set_broadcaster([this](const std::vector<OutboundMessage>& messages) {
+        const auto broadcast_start = std::chrono::steady_clock::now();
         for (const auto& message : messages) {
             std::shared_ptr<fw::IServerSession> session;
             {
@@ -104,15 +125,24 @@ fw::Result<void> GameServer::start() {
             frame.data = parsed.ok() ? parsed.value() : fw::Json(nullptr);
             (void)session->send(std::move(frame));
         }
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                                 std::chrono::steady_clock::now() - broadcast_start)
+                                 .count();
+        metrics_.broadcast_latency().observe(
+            static_cast<double>(elapsed) / game::server::kMicrosPerMilli);
     });
 
     // 6) 监听。
     fw::ServerSessionConfig listener_config;
     listener_config.max_connections = config_.max_connections;
-    listener_config.heartbeat_interval =
-        std::chrono::milliseconds(game::server::kHeartbeatIntervalMs);
-    listener_config.heartbeat_timeout =
-        std::chrono::milliseconds(game::server::kHeartbeatTimeoutMs);
+    const auto heartbeat_interval_ms = config_.heartbeat_interval_ms != 0
+                                           ? config_.heartbeat_interval_ms
+                                           : game::server::kDefaultHeartbeatIntervalMs;
+    const auto heartbeat_timeout_ms = config_.heartbeat_timeout_ms != 0
+                                          ? config_.heartbeat_timeout_ms
+                                          : game::server::kDefaultHeartbeatTimeoutMs;
+    listener_config.heartbeat_interval = std::chrono::milliseconds(heartbeat_interval_ms);
+    listener_config.heartbeat_timeout = std::chrono::milliseconds(heartbeat_timeout_ms);
     listener_ = fw::make_tcp_server_session_listener(listener_config);
 
     auto listened = listener_->listen(
@@ -133,6 +163,7 @@ fw::Result<void> GameServer::start() {
                 std::lock_guard<std::mutex> lock(sessions_map_mutex_);
                 live_sessions_[session_id] = std::move(session);
             }
+            metrics_.add_connections_total();
         },
         [this](fw::IServerSession& session, const fw::SessionMessage& message) {
             // 网络线程收到消息：入队，交给逻辑帧处理。
@@ -165,6 +196,7 @@ fw::Result<void> GameServer::start() {
                 audit_.append(event);
             }
             sessions_.unregister_session(session_id);
+            metrics_.add_disconnects_total();
             std::lock_guard<std::mutex> lock(sessions_map_mutex_);
             live_sessions_.erase(session_id);
         },
@@ -174,6 +206,7 @@ fw::Result<void> GameServer::start() {
 
     if (!listened.ok()) {
         listener_.reset();
+        stop_persistence();
         repository_.reset();
         running_.store(false, std::memory_order_release);
         return fw::make_error(listened.error().code, listened.error().message);
@@ -247,6 +280,7 @@ void GameServer::stop() {
         std::lock_guard<std::mutex> lock(sessions_map_mutex_);
         live_sessions_.clear();
     }
+    stop_persistence();
     repository_.reset();
 }
 
@@ -332,7 +366,18 @@ void GameServer::bindHandlers() {
                 }
             }
 
-            sessions_.authenticate(ctx.session_id(), account, record.player_id);
+            // token 与会话绑定：同账号 token 已在旧会话在线时，新会话接管，
+            // 旧会话在帧末被踢下线（重连语义，防止会话劫持）。
+            std::uint64_t displaced_session_id = 0;
+            if (!sessions_.authenticate(ctx.session_id(), account, record.player_id, token,
+                                        &displaced_session_id)) {
+                record_violation(ctx.session_id(), "session_not_found");
+                *outcome = DispatchOutcome::Rejected;
+                return;
+            }
+            if (displaced_session_id != 0) {
+                pending_disconnects_.push_back(displaced_session_id);
+            }
 
             // 运行时位置初始化：从存档坐标开始，目标即当前点（静止）。
             movements_.place(record.player_id, record.x, record.y);
@@ -403,56 +448,200 @@ void GameServer::bindHandlers() {
         });
 }
 
+namespace {
+
+// 每个会话本帧要收到的实体位置更新（方案 6.2 消息合并）。
+// 500 人同屏时若每个实体单独推一条，会产生 O(n²) 消息风暴；
+// 按会话聚合成一条 move.snapshot，把每帧消息数从 O(n²) 降到 O(n)。
+struct SessionSnapshot {
+    std::vector<std::uint64_t> entity_ids;
+    std::vector<std::int64_t> xs;
+    std::vector<std::int64_t> ys;
+};
+
+void appendToSnapshot(SessionSnapshot& snapshot, const MovementStep& step) {
+    if (snapshot.entity_ids.size() >= game::server::kMaxSnapshotEntities) return;
+    snapshot.entity_ids.push_back(step.entity_id);
+    snapshot.xs.push_back(static_cast<std::int64_t>(step.x));
+    snapshot.ys.push_back(static_cast<std::int64_t>(step.y));
+}
+
+} // namespace
+
 void GameServer::advance_movements(TickLoop::TickContext& ctx) {
     const std::vector<MovementStep> steps = movements_.advance();
     const std::uint64_t tick = ctx.tick();
+
+    // 先把本帧所有移动实体的位置写进 AOI 网格，保证视野判定一致。
     for (const MovementStep& step : steps) {
-        // 到达时落库一次：位置是低频关键数据，不必每帧写 SQLite。
         if (step.arrived) {
             persist_position(step.entity_id, step.x, step.y);
         }
-
-        // 更新 AOI 网格：每帧都更新，保证视野判定与实际位置一致。
         aoi_.move_receiver(step.entity_id, static_cast<int>(step.x), static_cast<int>(step.y));
+    }
 
-        // 广播节流：中间位置每 N 帧推一次；到达帧无条件推，保证终点可达。
-        if (!step.arrived && tick % game::server::kMoveBroadcastIntervalTicks != 0) {
-            continue;
+    const bool broadcast_this_tick =
+        tick % game::server::kMoveBroadcastIntervalTicks == 0;
+    const bool has_arrived = std::any_of(steps.begin(), steps.end(),
+                                         [](const MovementStep& s) { return s.arrived; });
+    // 广播节流：中间位置每 N 帧推一次；到达帧无条件推，保证终点可达。
+    if (!broadcast_this_tick && !has_arrived) return;
+
+    // 广播预算：到达帧优先（保证终点可达），其余按 cursor 轮转，
+    // 把 O(n²) 的 AOI 查询开销摊到多帧——这是 500 人同屏保持 tick 有界的关键。
+    std::vector<const MovementStep*> selected;
+    selected.reserve(std::min(steps.size(), game::server::kMaxBroadcastEntitiesPerTick));
+    const std::size_t budget = game::server::kMaxBroadcastEntitiesPerTick;
+    for (const auto& step : steps) {
+        if (step.arrived && selected.size() < budget) selected.push_back(&step);
+    }
+    if (selected.size() < budget) {
+        const std::size_t need = budget - selected.size();
+        for (std::size_t i = 0; i < need && i < steps.size(); ++i) {
+            const auto& step = steps[(broadcast_cursor_ + i) % steps.size()];
+            if (step.arrived) continue;  // 已在上面加入
+            selected.push_back(&step);
         }
+    }
+    broadcast_cursor_ = (broadcast_cursor_ + selected.size()) % std::max<std::size_t>(steps.size(), 1);
 
-        fw::Json update = fw::Json::Object{};
-        update["entity_id"] = fw::Json(static_cast<double>(step.entity_id));
-        update["x"] = fw::Json(step.x);
-        update["y"] = fw::Json(step.y);
-        update["tick"] = fw::Json(static_cast<double>(ctx.tick()));
+    // 按会话聚合：一个会话本帧只收一条快照，无论视野内多少实体在动。
+    std::unordered_map<std::uint64_t, SessionSnapshot> snapshots;
+    for (const MovementStep* step_ptr : selected) {
+        const MovementStep& step = *step_ptr;
 
         AoiBroadcastRequest request;
         request.source_id = step.entity_id;
-        request.type = "move.update";
-        request.payload = update.dump();
-        for (const auto target_player_id : aoi_.broadcast_targets(request)) {
-            std::uint64_t target_session_id = 0;
-            if (!sessions_.find_session_by_player(target_player_id, &target_session_id)) {
-                continue;
-            }
-            ctx.send(target_session_id, "move.update", 0, update.dump());
-        }
+        request.type = "move.snapshot";
 
-        // 本人也收到逐帧位置：客户端据此和解本地预测。
+        // 源实体自己也收到位置（用于和解本地预测）。
         std::uint64_t self_session_id = 0;
         if (sessions_.find_session_by_player(step.entity_id, &self_session_id)) {
-            ctx.send(self_session_id, "move.update", 0, update.dump());
+            appendToSnapshot(snapshots[self_session_id], step);
         }
+        for (const auto target_player_id : aoi_.broadcast_targets(request)) {
+            std::uint64_t target_session_id = 0;
+            if (!sessions_.find_session_by_player(target_player_id, &target_session_id)) continue;
+            appendToSnapshot(snapshots[target_session_id], step);
+        }
+    }
+
+    // 每个会话发一条批量快照。
+    for (const auto& entry : snapshots) {
+        const SessionSnapshot& snapshot = entry.second;
+        fw::Json ids = fw::Json::Array{};
+        fw::Json xs = fw::Json::Array{};
+        fw::Json ys = fw::Json::Array{};
+        for (std::size_t i = 0; i < snapshot.entity_ids.size(); ++i) {
+            ids.push_back(fw::Json(static_cast<double>(snapshot.entity_ids[i])));
+            xs.push_back(fw::Json(static_cast<double>(snapshot.xs[i])));
+            ys.push_back(fw::Json(static_cast<double>(snapshot.ys[i])));
+        }
+        fw::Json payload = fw::Json::Object{};
+        payload["tick"] = fw::Json(static_cast<double>(tick));
+        payload["entity_ids"] = std::move(ids);
+        payload["xs"] = std::move(xs);
+        payload["ys"] = std::move(ys);
+        ctx.send(entry.first, "move.snapshot", 0, payload.dump());
     }
 }
 
 void GameServer::persist_position(std::uint64_t player_id, double x, double y) {
-    auto found = repository_->find_by_id(player_id);
-    if (!found.ok() || !found.value().has_value()) return;
-    PlayerRecord record = *found.value();
-    record.x = static_cast<std::int32_t>(x);
-    record.y = static_cast<std::int32_t>(y);
-    (void)repository_->save(record);
+    // 逻辑帧只入队：SQLite 写入是阻塞 IO，绝不能留在 tick 里。
+    // 同一玩家被连续入队时覆盖旧坐标，队列长度与「待落库的玩家数」相关，
+    // 不与移动次数相关——500 人同屏下仍有界。
+    {
+        std::lock_guard<std::mutex> lock(persistence_mutex_);
+        bool found = false;
+        for (auto& pending : pending_positions_) {
+            if (pending.player_id == player_id) {
+                pending.x = x;
+                pending.y = y;
+                found = true;
+                break;
+            }
+        }
+        if (!found) pending_positions_.push_back(PendingPosition{player_id, x, y});
+    }
+    persistence_cv_.notify_one();
+}
+
+void GameServer::persistence_loop() {
+    while (true) {
+        std::vector<PendingPosition> batch;
+        {
+            std::unique_lock<std::mutex> lock(persistence_mutex_);
+            persistence_cv_.wait_for(lock, std::chrono::milliseconds(
+                                               game::server::kPersistenceBatchMs), [this] {
+                return persistence_stopping_.load(std::memory_order_acquire) ||
+                       !pending_positions_.empty();
+            });
+            if (pending_positions_.empty() &&
+                persistence_stopping_.load(std::memory_order_acquire)) {
+                break;
+            }
+            batch = std::move(pending_positions_);
+            pending_positions_.clear();
+        }
+        for (const auto& pending : batch) {
+            const auto start = std::chrono::steady_clock::now();
+            auto found = repository_->find_by_id(pending.player_id);
+            if (found.ok() && found.value().has_value()) {
+                PlayerRecord record = *found.value();
+                record.x = static_cast<std::int32_t>(pending.x);
+                record.y = static_cast<std::int32_t>(pending.y);
+                (void)repository_->save(record);
+            }
+            const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now() - start)
+                                     .count();
+            metrics_.db_latency().observe(static_cast<double>(elapsed) /
+                                          game::server::kMicrosPerMilli);
+        }
+    }
+}
+
+void GameServer::stop_persistence() {
+    if (!persistence_thread_.joinable()) return;
+    persistence_stopping_.store(true, std::memory_order_release);
+    persistence_cv_.notify_all();
+    persistence_thread_.join();
+}
+
+void GameServer::record_violation(std::uint64_t session_id, const std::string& reason) {
+    AuditEvent event;
+    event.type = AuditEventType::SecurityViolation;
+    SessionInfo info;
+    if (sessions_.find(session_id, &info)) {
+        event.player_id = info.player_id;
+    }
+    event.session_id = session_id;
+    event.timestamp_ms = nowMs();
+    event.detail = fw::Json::Object{};
+    event.detail["reason"] = fw::Json(reason);
+    audit_.append(event);
+    pending_disconnects_.push_back(session_id);
+}
+
+void GameServer::flush_disconnects() {
+    if (pending_disconnects_.empty()) return;
+    auto to_disconnect = std::move(pending_disconnects_);
+    pending_disconnects_.clear();
+    for (const auto session_id : to_disconnect) {
+        std::shared_ptr<fw::IServerSession> session;
+        {
+            std::lock_guard<std::mutex> lock(sessions_map_mutex_);
+            const auto it = live_sessions_.find(session_id);
+            if (it != live_sessions_.end()) session = it->second;
+        }
+        if (session) session->close();
+    }
+}
+
+void GameServer::refresh_gauges() {
+    metrics_.set_online_sessions(sessions_.session_count());
+    metrics_.set_online_players(sessions_.authenticated_count());
+    metrics_.set_aoi_entities(aoi_.grid_entity_count());
 }
 
 } // namespace game::apps

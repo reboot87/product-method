@@ -2,7 +2,25 @@
 
 #include <algorithm>
 
+#include "framework/serial/sha256.hpp"
+
 namespace game::server {
+
+std::string SessionRegistry::hashToken(const std::string& token) {
+    return fw::toHex(fw::sha256(token));
+}
+
+namespace {
+
+// token 绑定键：账号 + token 摘要。分隔符用 NUL，避免账号里含冒号造成歧义。
+std::string tokenKey(const std::string& account, const std::string& token_hash) {
+    std::string key = account;
+    key.push_back('\0');
+    key += token_hash;
+    return key;
+}
+
+} // namespace
 
 bool SessionRegistry::register_session(std::uint64_t session_id, const std::string& peer_ip) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -32,6 +50,20 @@ void SessionRegistry::unregister_session(std::uint64_t session_id) {
         return;
     }
     const auto ip = it->second.peer_ip;
+    // 释放该会话占用的 token 绑定：断线后同一 token 可在新会话重新登录。
+    if (!it->second.token_key.empty()) {
+        const auto token_it = token_sessions_.find(it->second.token_key);
+        if (token_it != token_sessions_.end() && token_it->second == session_id) {
+            token_sessions_.erase(token_it);
+        }
+    }
+    // 释放 player_id 反向索引。
+    if (it->second.player_id != 0) {
+        const auto player_it = player_sessions_.find(it->second.player_id);
+        if (player_it != player_sessions_.end() && player_it->second == session_id) {
+            player_sessions_.erase(player_it);
+        }
+    }
     sessions_.erase(it);
     rates_.erase(session_id);
 
@@ -64,16 +96,52 @@ bool SessionRegistry::find(std::uint64_t session_id, SessionInfo* out) const {
 }
 
 bool SessionRegistry::authenticate(std::uint64_t session_id, const std::string& account,
-                                   std::uint64_t player_id) {
+                                   std::uint64_t player_id, const std::string& token,
+                                   std::uint64_t* displaced_session_id) {
+    if (displaced_session_id != nullptr) *displaced_session_id = 0;
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = sessions_.find(session_id);
     if (it == sessions_.end()) {
         return false;
     }
+
+    // 先释放本会话可能持有的旧绑定（重复登录场景）。
+    if (!it->second.token_key.empty()) {
+        const auto old = token_sessions_.find(it->second.token_key);
+        if (old != token_sessions_.end() && old->second == session_id) {
+            token_sessions_.erase(old);
+        }
+        it->second.token_key.clear();
+    }
+
+    if (!token.empty()) {
+        const std::string key = tokenKey(account, hashToken(token));
+        const auto bound = token_sessions_.find(key);
+        if (bound != token_sessions_.end() && bound->second != session_id) {
+            // 同一账号 token 已在线：新会话接管，旧会话由组合根踢下线。
+            if (displaced_session_id != nullptr) *displaced_session_id = bound->second;
+        }
+        token_sessions_[key] = session_id;
+        it->second.token_key = key;
+    }
+    // 先移除本会话旧的 player 索引（重复登录场景）。
+    if (it->second.player_id != 0) {
+        const auto old_player = player_sessions_.find(it->second.player_id);
+        if (old_player != player_sessions_.end() && old_player->second == session_id) {
+            player_sessions_.erase(old_player);
+        }
+    }
+    // 新玩家 ID 可能已被旧会话持有（接管场景），一并覆盖。
+    player_sessions_[player_id] = session_id;
     it->second.account = account;
     it->second.player_id = player_id;
     it->second.state = SessionState::Authenticated;
     return true;
+}
+
+bool SessionRegistry::authenticate(std::uint64_t session_id, const std::string& account,
+                                   std::uint64_t player_id) {
+    return authenticate(session_id, account, player_id, std::string{});
 }
 
 void SessionRegistry::deauthenticate(std::uint64_t session_id) {
@@ -82,7 +150,20 @@ void SessionRegistry::deauthenticate(std::uint64_t session_id) {
     if (it == sessions_.end()) {
         return;
     }
+    if (!it->second.token_key.empty()) {
+        const auto token_it = token_sessions_.find(it->second.token_key);
+        if (token_it != token_sessions_.end() && token_it->second == session_id) {
+            token_sessions_.erase(token_it);
+        }
+    }
+    it->second.token_key.clear();
     it->second.account.clear();
+    if (it->second.player_id != 0) {
+        const auto player_it = player_sessions_.find(it->second.player_id);
+        if (player_it != player_sessions_.end() && player_it->second == session_id) {
+            player_sessions_.erase(player_it);
+        }
+    }
     it->second.player_id = 0;
     it->second.state = SessionState::Connected;
 }
@@ -90,16 +171,10 @@ void SessionRegistry::deauthenticate(std::uint64_t session_id) {
 bool SessionRegistry::find_session_by_player(std::uint64_t player_id,
                                             std::uint64_t* session_id) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& entry : sessions_) {
-        if (entry.second.player_id == player_id &&
-            entry.second.state == SessionState::Authenticated) {
-            if (session_id != nullptr) {
-                *session_id = entry.first;
-            }
-            return true;
-        }
-    }
-    return false;
+    const auto it = player_sessions_.find(player_id);
+    if (it == player_sessions_.end()) return false;
+    if (session_id != nullptr) *session_id = it->second;
+    return true;
 }
 
 bool SessionRegistry::allow_message(std::uint64_t session_id, bool* should_disconnect) {

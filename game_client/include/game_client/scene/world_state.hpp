@@ -111,6 +111,7 @@ public:
 private:
     void apply_login_result(const fw::Json& data);
     void apply_move_update(const fw::Json& data);
+    void apply_move_snapshot(const fw::Json& data);
     void apply_aoi(const fw::SessionMessage& message);
     void apply_combat_damage(const fw::Json& data);
     void apply_inventory(const fw::Json& data);

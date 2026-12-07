@@ -43,6 +43,7 @@ void TickLoop::push(InboundMessage message) {
         if (inbound_.size() >= config_.max_inbound_per_tick * 16u) {
             return;
         }
+        message.enqueued_at = std::chrono::steady_clock::now();
         inbound_.push_back(std::move(message));
     }
 }

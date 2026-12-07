@@ -200,6 +200,21 @@ target_link_libraries(game-config-tool PRIVATE game_infrastructure game_protocol
 apply_project_warnings(game-config-tool)
 apply_sanitizers(game-config-tool)
 
+# ============ 容量探针：500 人同屏容量门禁 ============
+# 单线程 poll 复用驱动大量虚拟玩家，避免压测客户端自身成为瓶颈。
+add_executable(game-capacity-probe
+    tools/capacity_probe.cpp
+    tools/capacity_probe_main.cpp
+)
+target_include_directories(game-capacity-probe PRIVATE tools)
+target_link_libraries(game-capacity-probe PRIVATE game_apps game_server game_infrastructure
+                      game_domain game_protocol framework)
+if(WIN32)
+    target_compile_definitions(game-capacity-probe PRIVATE _WIN32_WINNT=0x0A00)
+endif()
+apply_project_warnings(game-capacity-probe)
+apply_sanitizers(game-capacity-probe)
+
 # ============ app_lib：示例业务（Task），依赖 framework ============
 add_library(app_lib STATIC
     src/domain/domain_service.cpp

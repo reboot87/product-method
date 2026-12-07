@@ -52,6 +52,8 @@ void WorldState::apply_message(const fw::SessionMessage& message) {
         set_error_text(text(data, "message", "服务端错误"));
     } else if (message.type == "move.update") {
         apply_move_update(data);
+    } else if (message.type == "move.snapshot") {
+        apply_move_snapshot(data);
     } else if (message.type == "aoi.enter" || message.type == "aoi.leave") {
         apply_aoi(message);
     } else if (message.type == "combat.damage") {
@@ -218,6 +220,31 @@ void WorldState::apply_move_update(const fw::Json& data) {
         pending_moves_.clear();
     }
     // 偏差在阈值内：保留 entity.target_*（本地最终目标），继续平滑走过去。
+}
+
+void WorldState::apply_move_snapshot(const fw::Json& data) {
+    // 批量快照：entity_ids/xs/ys 三个平行数组按索引一一对应。
+    // 把每个实体拆成单条 move.update 的等价载荷，复用既有和解逻辑。
+    if (!data.has("entity_ids") || !data.at("entity_ids").is_array() ||
+        !data.has("xs") || !data.at("xs").is_array() ||
+        !data.has("ys") || !data.at("ys").is_array()) {
+        return;
+    }
+    const auto& ids = data.at("entity_ids").as_array();
+    const auto& xs = data.at("xs").as_array();
+    const auto& ys = data.at("ys").as_array();
+    const std::size_t count = std::min({ids.size(), xs.size(), ys.size()});
+    const double tick = data.has("tick") && data.at("tick").is_number()
+                            ? data.at("tick").as_double()
+                            : 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+        fw::Json single = fw::Json::Object{};
+        single["entity_id"] = fw::Json(ids[i].is_number() ? ids[i].as_double() : 0.0);
+        single["x"] = fw::Json(xs[i].is_number() ? xs[i].as_double() : 0.0);
+        single["y"] = fw::Json(ys[i].is_number() ? ys[i].as_double() : 0.0);
+        single["tick"] = fw::Json(tick);
+        apply_move_update(single);
+    }
 }
 
 void WorldState::apply_aoi(const fw::SessionMessage& message) {

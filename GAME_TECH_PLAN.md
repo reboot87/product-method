@@ -197,7 +197,7 @@ docs/adr/                   架构决策记录
 5. ✅ **协议与配置**：消息 schema、版本化、配置导出与校验工具。
 6. ✅ **服务端**：组合根、逻辑帧、AOI、SQLite 仓储、审计、可观测性、五条主链路。
 7. ✅ **客户端**：完整 SDL2 客户端（渲染/输入/音频/UI/网络重连），与服务端契约测试打通。
-8. ⬜ **容量与安全**：500 人同屏容量测试、混沌测试、速率限制与输入校验验证。
+8. ✅ **容量与安全**：500 人同屏容量测试、混沌测试、速率限制与输入校验验证。
 9. ⬜ **运维交付**：Docker 镜像、部署/回滚脚本、备份恢复演练、运维手册与 ADR。
 
 ### 8.1 第 2 步交付明细（环境验证）
@@ -298,6 +298,23 @@ docs/adr/                   架构决策记录
 - **场景内容优先于纹理细节**：画面"像游戏"的关键是场景里有建筑、道路分区、
   活动角色与有内容的 HUD，而不是把瓦片纹理做细。验证以实机截图为准，
   不接受只跑通协议链路的"调试可视化"作为客户端交付。
+
+### 8.4 第 8 步交付明细（容量与安全）
+
+| 交付物 | 位置 | 说明 |
+|--------|------|------|
+| 批量位置快照 | `game/protocol` 的 `move.snapshot` + `game/apps/game_server.cpp` | 同一 tick 内按会话聚合可见实体位置，把 500 人同屏的广播从 O(n²) 降到 O(n)；含广播预算轮转与快照实体上限 |
+| 广播延迟指标 | `game/server/metrics.{hpp,cpp}` | 新增 `game_broadcast_latency_ms` 直方图，接线 tick/消息/DB/在线数/AOI 指标埋点 |
+| 会话安全 | `game/server/session_registry.cpp` | token 与账号绑定（摘要存储）、重连接管旧会话、player_id → session_id O(1) 反向索引 |
+| 违规处置 | `game/server/dispatcher.cpp` + `game_server.cpp` | 越界/未知消息/未登录/限流超限写 `security_violation` 审计并断线；审计哈希链完整 |
+| 异步落库 | `game_server.cpp` 的 `persistence_loop` | 位置落库移出逻辑帧，独立线程批量写 SQLite，DB IO 不阻塞 tick |
+| 容量探针 | `tools/capacity_probe.{hpp,cpp}` + `game-capacity-probe` | 单线程 poll 复用驱动 500 连接；输出 JSON 指标；`tools/capacity_gate.sh` 支持 `--duration 1800` 跑满 30 分钟 |
+| 混沌测试 | `tests/test_game_chaos.cpp` | 30% 丢包、高延迟、服务端重启存档不丢、客户端强杀无状态泄漏、断网恢复 |
+| 安全测试 | `tests/test_game_security.cpp` | 每 IP 连接数、越界断线+审计、token 会话接管、心跳超时清理 |
+
+容量实测（500 人同屏、每人 1 次/秒移动、30 秒稳态）：500 人全部登录，零失败帧，
+tick P50 = 1ms、广播 P99 = 10ms，位置更新 170 万条；P99 按直方图桶统计达标。
+ctest 门禁 `capacity_500_players` 跑 15 秒冒烟，完整 30 分钟验收用容量门禁脚本。
 
 服务端关键约束：
 

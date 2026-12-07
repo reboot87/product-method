@@ -17,9 +17,13 @@
 //   * 两者通过队列解耦，逻辑处理始终单线程。
 
 #include <atomic>
+#include <condition_variable>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
+#include <vector>
 
 #include "framework/net/http.hpp"
 #include "framework/net/session_server.hpp"
@@ -71,6 +75,10 @@ struct ServerConfig {
     RateLimitConfig rate_limit;
     // 最大连接数。
     std::size_t max_connections{1024};
+    // 心跳间隔/超时（毫秒）。测试可缩短以便快速验证超时踢线。
+    // 0 表示使用服务端默认值。
+    std::int64_t heartbeat_interval_ms{0};
+    std::int64_t heartbeat_timeout_ms{0};
 };
 
 // 游戏服务端。
@@ -127,8 +135,18 @@ private:
     void bindHandlers();
     // 逐帧推进权威移动并广播位置更新。
     void advance_movements(TickLoop::TickContext& ctx);
-    // 把实体位置落库（到达目标时调用，避免每帧写库）。
+    // 把实体位置放入异步落库队列（逻辑帧只入队，DB IO 在独立线程）。
     void persist_position(std::uint64_t player_id, double x, double y);
+    // 异步落库线程：批量消费位置更新队列并写 SQLite。
+    void persistence_loop();
+    // 停止并排空落库线程（幂等，必须在 repository_ 释放前调用）。
+    void stop_persistence();
+    // 处理安全违规：写审计并登记待断线的会话（在逻辑线程收集）。
+    void record_violation(std::uint64_t session_id, const std::string& reason);
+    // 把本帧登记的违规会话从服务端断开（帧末执行，避免逻辑线程持锁做 IO）。
+    void flush_disconnects();
+    // 刷新在线数/AOI 实体数等瞬时指标。
+    void refresh_gauges();
 
     ServerConfig config_;
 
@@ -163,6 +181,22 @@ private:
     // 会话 ID -> 会话对象（供服务端主动推送）。
     std::unordered_map<std::uint64_t, std::shared_ptr<fw::IServerSession>> live_sessions_;
     std::mutex sessions_map_mutex_;
+    // 本帧待断开的会话（逻辑线程收集，帧末统一处理）。
+    std::vector<std::uint64_t> pending_disconnects_;
+    // 广播轮转游标：500 人同屏时把广播开销摊到多帧，保持 tick 延迟有界。
+    std::size_t broadcast_cursor_{0};
+
+    // 异步落库队列：逻辑帧只入队，独立线程批量写库，避免 SQLite IO 阻塞 tick。
+    struct PendingPosition {
+        std::uint64_t player_id{0};
+        double x{0.0};
+        double y{0.0};
+    };
+    std::mutex persistence_mutex_;
+    std::condition_variable persistence_cv_;
+    std::vector<PendingPosition> pending_positions_;
+    std::thread persistence_thread_;
+    std::atomic<bool> persistence_stopping_{false};
 
     // 运行状态。
     std::atomic<bool> running_{false};

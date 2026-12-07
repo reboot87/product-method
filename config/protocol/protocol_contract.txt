@@ -30,3 +30,4 @@ war.score_snapshot server_to_client war wei_score:int64! 0..1000000000000 shu_sc
 war.contribute client_to_server war target_id:uint64! 0..1099511627775 action:enum! {attack|capture|assist}
 war.objective_state server_to_client war objective_id:uint32! 0..65535 owner:enum! {neutral|wei|shu|wu} progress:int64! 0..1000000
 war.result server_to_client war winner:enum! {wei|shu|wu|draw} duration_ms:uint64! 0..4102444800000 personal_contribution:int64! 0..1000000000000
+move.snapshot server_to_client movement tick:uint64! 0..1099511627775 entity_ids:uint64[]! 0..1099511627775 <=512[] xs:int64[]! -1000000..1000000 <=512[] ys:int64[]! -1000000..1000000 <=512[]

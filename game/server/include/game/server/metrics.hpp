@@ -49,6 +49,12 @@ public:
     // 重置。
     void reset();
 
+    // 导出桶边界与各桶计数（诊断用：定位 P99 卡顿落在哪个延迟区间）。
+    std::vector<double> boundaries() const;
+    std::vector<std::uint64_t> bucket_counts() const;
+    // 超过给定阈值的样本数（按桶保守统计：落在跨越阈值的桶中的样本全部计入）。
+    std::uint64_t count_over(double milliseconds) const;
+
     // 渲染为 Prometheus 直方图三件套（_bucket / _sum / _count）。
     void render(const std::string& name, const std::string& help,
                 std::ostringstream& out) const;
@@ -72,6 +78,8 @@ public:
     LatencyHistogram& message_latency() noexcept { return message_latency_; }
     // 数据库操作延迟。
     LatencyHistogram& db_latency() noexcept { return db_latency_; }
+    // 广播延迟（帧末把消息写给各会话的耗时，方案 6.1 的 P99 < 50ms）。
+    LatencyHistogram& broadcast_latency() noexcept { return broadcast_latency_; }
 
     // 在线会话数 / 在线玩家数。
     void set_online_sessions(std::size_t value) noexcept {
@@ -109,6 +117,7 @@ private:
     LatencyHistogram tick_latency_;
     LatencyHistogram message_latency_;
     LatencyHistogram db_latency_;
+    LatencyHistogram broadcast_latency_;
 
     std::atomic<std::size_t> online_sessions_{0};
     std::atomic<std::size_t> online_players_{0};

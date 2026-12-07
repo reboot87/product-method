@@ -12,6 +12,13 @@ bool requiresAuthenticationImpl(const std::string& type) {
     return type != "session.hello" && type != "session.login" && type != "session.logout";
 }
 
+// 记录一条安全违规原因（组合据此断线并写审计）。
+void setViolation(std::string* violation, std::string reason) {
+    if (violation != nullptr) {
+        *violation = std::move(reason);
+    }
+}
+
 } // namespace
 
 GameDispatcher::GameDispatcher(SessionRegistry* sessions, TickLoop* tick)
@@ -26,7 +33,10 @@ bool GameDispatcher::requiresAuthentication(const std::string& type) {
 }
 
 DispatchOutcome GameDispatcher::dispatch(const InboundMessage& message,
-                                        TickLoop::TickContext& tick) {
+                                        TickLoop::TickContext& tick,
+                                        std::string* violation) {
+    if (violation != nullptr) violation->clear();
+
     // 1) 速率限制：先于任何解析工作，避免恶意客户端用解析开销打垮服务端。
     bool should_disconnect = false;
     if (sessions_ != nullptr &&
@@ -35,6 +45,7 @@ DispatchOutcome GameDispatcher::dispatch(const InboundMessage& message,
         if (should_disconnect) {
             // 触发踢下线：关闭会话由外部的会话管理层负责。
             // 这里只标记，避免在逻辑线程里做 socket 操作。
+            setViolation(violation, "rate_limit_exceeded");
         }
         return DispatchOutcome::RateLimited;
     }
@@ -43,6 +54,7 @@ DispatchOutcome GameDispatcher::dispatch(const InboundMessage& message,
     const auto type = protocol::messageTypeFromName(message.type);
     if (!type.has_value()) {
         ++rejected_;
+        setViolation(violation, "unknown_message_type");
         return DispatchOutcome::UnknownMessage;
     }
 
@@ -50,6 +62,7 @@ DispatchOutcome GameDispatcher::dispatch(const InboundMessage& message,
     auto parsed = fw::Json::parse(message.payload);
     if (!parsed.ok()) {
         ++rejected_;
+        setViolation(violation, "malformed_json");
         return DispatchOutcome::Rejected;
     }
     const fw::Json& payload = parsed.value();
@@ -58,6 +71,7 @@ DispatchOutcome GameDispatcher::dispatch(const InboundMessage& message,
     auto validated = protocol::validateMessagePayload(*type, payload);
     if (!validated.ok()) {
         ++rejected_;
+        setViolation(violation, validated.error().message);
         return DispatchOutcome::Rejected;
     }
 
@@ -67,6 +81,7 @@ DispatchOutcome GameDispatcher::dispatch(const InboundMessage& message,
         if (!sessions_->find(message.session_id, &info) ||
             info.state != SessionState::Authenticated) {
             ++rejected_;
+            setViolation(violation, "not_authenticated");
             return DispatchOutcome::NotAuthenticated;
         }
     }

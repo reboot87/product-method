@@ -39,6 +39,9 @@ struct InboundMessage {
     std::uint64_t seq{0};
     // 载荷。
     std::string payload;
+    // 入队时刻（单调时钟）：用于观测「入队 -> 处理」的消息延迟。
+    // 由 push() 填充；直接构造 InboundMessage 的单测可不填（纪元起点）。
+    std::chrono::steady_clock::time_point enqueued_at{};
 };
 
 // 一条出站消息（帧末批量发送）。

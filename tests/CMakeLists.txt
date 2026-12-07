@@ -123,6 +123,25 @@ target_compile_definitions(unit_game_client_process PRIVATE
                           GAME_CLIENT_EXECUTABLE="$<TARGET_FILE:game-client>")
 deploy_sdl2_runtime(unit_game_client_process)
 
+# 第 8 步安全验证组：速率限制、IP 连接数、输入校验、token 绑定、心跳超时。
+add_executable(unit_game_security
+    ${TEST_COMMON_SOURCES}
+    test_game_security.cpp
+)
+target_link_libraries(unit_game_security PRIVATE app_lib framework game_apps game_server
+                      game_infrastructure game_domain game_protocol)
+
+# 第 8 步混沌测试组：丢包/延迟/断网/服务端重启/客户端强杀。
+add_executable(unit_game_chaos
+    ${TEST_COMMON_SOURCES}
+    test_game_chaos.cpp
+)
+target_link_libraries(unit_game_chaos PRIVATE game_client game_apps game_server
+                      game_infrastructure game_domain game_protocol framework)
+target_compile_definitions(unit_game_chaos PRIVATE
+                          GAME_CLIENT_EXECUTABLE="$<TARGET_FILE:game-client>")
+deploy_sdl2_runtime(unit_game_chaos)
+
 # 集成组：端到端集成用例。
 add_executable(unit_integration
     ${TEST_COMMON_SOURCES}
@@ -149,10 +168,13 @@ foreach(test_target
         unit_game_config
         unit_game_protocol
         unit_game_server
+        unit_game_security
         unit_game_server_integration
         unit_game_dependencies
         unit_game_client
+        unit_game_client
         unit_game_client_process
+        unit_game_chaos
         unit_integration)
     # L1 并发回归需要直连 reactor 构造空回调请求（公共 API 做不到）。
     target_include_directories(${test_target} PRIVATE ../framework/src)
@@ -229,15 +251,24 @@ register_robust_test(unit_game_config unit_game_config --stdio-helper=$<TARGET_F
 register_robust_test(unit_game_protocol unit_game_protocol --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_server unit_game_server --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_server_integration unit_game_server_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_security unit_game_security --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_dependencies unit_game_dependencies --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_client unit_game_client --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_client_process unit_game_client_process --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_chaos unit_game_chaos --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+
+# 第 8 步容量门禁：500 人同屏 15 秒冒烟（完整 30 分钟用 tools/capacity_gate.sh）。
+# 探针用单线程 poll 复用驱动 500 连接，验证 tick P99 < 16.6ms、广播 P99 < 50ms。
+add_test(NAME capacity_500_players
+         COMMAND $<TARGET_FILE:game-capacity-probe> --players 500 --duration 15 --moves 1)
+set_tests_properties(capacity_500_players PROPERTIES TIMEOUT 180)
 register_robust_test(unit_integration unit_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 
 # 传输与并发组涉及真实 socket 与 16×50 压测，给足超时（含重试余量）。
 set_tests_properties(unit_transport_native unit_transport_asio PROPERTIES TIMEOUT 600)
 set_tests_properties(unit_concurrency PROPERTIES TIMEOUT 600)
 set_tests_properties(unit_game_client_process PROPERTIES TIMEOUT 180)
+set_tests_properties(unit_game_chaos PROPERTIES TIMEOUT 300)
 
 # 短时稳定性探针：仅 Linux 编译（依赖 /proc 采样），CI stability job 在 Ubuntu 跑。
 # 不注册为 add_test，避免常规 ctest 被压测拖慢；由 tools/stability_gate.sh 驱动。

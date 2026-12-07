@@ -91,8 +91,9 @@ public:
     }
 
     // 处理一条入站消息（在逻辑线程执行）。
-    // 返回处理结果。
-    DispatchOutcome dispatch(const InboundMessage& message, TickLoop::TickContext& tick);
+    // 返回处理结果。violation 非空时给出安全违规原因，组合根据此断线并写审计。
+    DispatchOutcome dispatch(const InboundMessage& message, TickLoop::TickContext& tick,
+                             std::string* violation = nullptr);
 
     // 已处理消息计数（可观测性）。
     std::uint64_t handled_count() const noexcept { return handled_; }

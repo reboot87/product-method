@@ -96,6 +96,27 @@ double LatencyHistogram::sum() const {
     return sum_;
 }
 
+std::vector<double> LatencyHistogram::boundaries() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return boundaries_;
+}
+
+std::vector<std::uint64_t> LatencyHistogram::bucket_counts() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return buckets_;
+}
+
+std::uint64_t LatencyHistogram::count_over(double milliseconds) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    std::uint64_t over = 0;
+    for (std::size_t i = 0; i < boundaries_.size(); ++i) {
+        if (boundaries_[i] > milliseconds) over += buckets_[i];
+    }
+    // 溢出桶（最后一个）里的样本一定超过最大边界，因此也超过任何有效阈值。
+    if (!buckets_.empty()) over += buckets_.back();
+    return over;
+}
+
 void LatencyHistogram::reset() {
     std::lock_guard<std::mutex> lock(mutex_);
     std::fill(buckets_.begin(), buckets_.end(), 0);
@@ -106,7 +127,8 @@ void LatencyHistogram::reset() {
 ServerMetrics::ServerMetrics()
     : tick_latency_(tickLatencyBuckets()),
       message_latency_(messageLatencyBuckets()),
-      db_latency_(dbLatencyBuckets()) {}
+      db_latency_(dbLatencyBuckets()),
+      broadcast_latency_(broadcastLatencyBuckets()) {}
 
 std::string ServerMetrics::render() const {
     std::ostringstream out;
@@ -148,6 +170,7 @@ std::string ServerMetrics::render() const {
     tick_latency_.render("game_tick_latency_ms", "逻辑帧处理延迟", out);
     message_latency_.render("game_message_latency_ms", "消息处理延迟", out);
     db_latency_.render("game_db_latency_ms", "数据库操作延迟", out);
+    broadcast_latency_.render("game_broadcast_latency_ms", "广播投递延迟", out);
 
     return out.str();
 }

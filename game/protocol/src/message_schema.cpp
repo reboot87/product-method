@@ -75,6 +75,15 @@ FieldSpec makeEntityArray(std::string_view name, bool required) {
     return spec;
 }
 
+FieldSpec makeInt64Array(std::string_view name, bool required,
+                         std::int64_t min_value, std::int64_t max_value) {
+    FieldSpec spec = makeField(name, FieldType::Int64Array, required);
+    spec.min_value = min_value;
+    spec.max_value = max_value;
+    spec.max_count = kMaxArrayCount;
+    return spec;
+}
+
 // ---- 消息 schema 定义 ----
 MessageSchema makeSessionHello() {
     MessageSchema schema;
@@ -461,6 +470,25 @@ MessageSchema makeWarObjectiveState() {
     return schema;
 }
 
+// 批量位置快照：把同一 tick 内所有可见实体的位置打包成一条消息，
+// 解决 500 人同屏时「每个实体单独广播」造成的 O(n²) 消息风暴（方案 6.2 消息合并）。
+// 用三个平行数组而非对象数组：现有 FieldType 已支持 uint64[]/int64[]，
+// 无需扩展类型系统；客户端按索引一一对应组装。
+MessageSchema makeMoveSnapshot() {
+    MessageSchema schema;
+    schema.type = MessageType::MoveSnapshot;
+    schema.name = "move.snapshot";
+    schema.group = MessageGroup::Movement;
+    schema.direction = MessageDirection::ServerToClient;
+    schema.fields = {
+        makeNumber("tick", FieldType::Uint64, true, 0, kMaxTick),
+        makeEntityArray("entity_ids", true),
+        makeInt64Array("xs", true, kMinWorldCoordinate, kMaxWorldCoordinate),
+        makeInt64Array("ys", true, kMinWorldCoordinate, kMaxWorldCoordinate),
+    };
+    return schema;
+}
+
 MessageSchema makeWarResult() {
     MessageSchema schema;
     schema.type = MessageType::WarResult;
@@ -488,7 +516,7 @@ const std::vector<MessageSchema>& buildSchemas() {
         makeItemUpgradeRequest(), makeQuestAcceptRequest(), makeQuestProgress(),
         makeQuestSubmitRequest(), makeQuestComplete(),     makeChatSend(),
         makeChatBroadcast(),      makeWarScoreSnapshot(),  makeWarContribute(),
-        makeWarObjectiveState(),  makeWarResult(),
+        makeWarObjectiveState(),  makeWarResult(),         makeMoveSnapshot(),
     };
     return schemas;
 }
@@ -556,7 +584,8 @@ fw::Result<void> validateField(const FieldSpec& field, const fw::Json& value) {
         }
         return {};
     }
-    case FieldType::Uint64Array: {
+    case FieldType::Uint64Array:
+    case FieldType::Int64Array: {
         if (!value.is_array()) {
             return validationError(std::string(field.name) + " 必须是数组");
         }
@@ -669,6 +698,7 @@ fw::Json messageSchemaToJson() {    fw::Json root = fw::Json::Object{};
                 case FieldType::String: return std::string("string");
                 case FieldType::Enum: return std::string("enum");
                 case FieldType::Uint64Array: return std::string("uint64[]");
+                case FieldType::Int64Array: return std::string("int64[]");
                 }
                 return std::string("unknown");
             }());
@@ -704,6 +734,7 @@ std::string_view fieldTypeName(FieldType type) {
     case FieldType::String: return "string";
     case FieldType::Enum: return "enum";
     case FieldType::Uint64Array: return "uint64[]";
+    case FieldType::Int64Array: return "int64[]";
     }
     return "unknown";
 }
@@ -746,6 +777,7 @@ std::string describeField(const FieldSpec& field) {
         break;
     }
     case FieldType::Uint64Array:
+    case FieldType::Int64Array:
         text += " " + std::to_string(field.min_value) + ".." +
                 std::to_string(field.max_value) + " <=" + std::to_string(field.max_count) +
                 "[]";

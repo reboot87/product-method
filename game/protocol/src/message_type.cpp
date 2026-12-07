@@ -85,6 +85,10 @@ constexpr MessageDescriptor kDescriptors[] = {
      MessageDirection::ServerToClient},
     {MessageType::WarResult, "war.result", MessageGroup::War,
      MessageDirection::ServerToClient},
+
+    // ---- 批量同步 ----
+    {MessageType::MoveSnapshot, "move.snapshot", MessageGroup::Movement,
+     MessageDirection::ServerToClient},
 };
 
 const MessageDescriptor& descriptorOf(MessageType type) {

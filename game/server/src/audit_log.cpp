@@ -15,6 +15,7 @@ const char* auditEventTypeName(AuditEventType type) {
     case AuditEventType::SilverChange: return "silver_change";
     case AuditEventType::LevelUp: return "level_up";
     case AuditEventType::AdminAction: return "admin_action";
+    case AuditEventType::SecurityViolation: return "security_violation";
     }
     return "unknown";
 }

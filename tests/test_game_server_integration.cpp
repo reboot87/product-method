@@ -69,13 +69,13 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         const bool found = cv_.wait_for(lock, timeout, [&] {
             for (const auto& message : messages_) {
-                if (message.type == type && predicate(message)) return true;
+                if ((type == "*" || message.type == type) && predicate(message)) return true;
             }
             return false;
         });
         if (!found) return false;
         for (auto it = messages_.begin(); it != messages_.end(); ++it) {
-            if (it->type == type && predicate(*it)) {
+            if ((type == "*" || it->type == type) && predicate(*it)) {
                 if (out != nullptr) *out = *it;
                 messages_.erase(it);
                 return true;
@@ -175,6 +175,25 @@ bool exchange(std::unique_ptr<fw::ISession>& client, ClientInbox* inbox,
         return false;
     }
     return inbox->take(replyType, reply);
+}
+
+// 判断一条推送是否把指定实体放到目标位置：
+// 兼容单条 move.update 与批量 move.snapshot（批量同步优化后服务端发后者）。
+bool frameReportsPosition(const fw::SessionMessage& m, double target_x, double target_y) {
+    if (m.type == "move.update") {
+        return m.data.has("x") && m.data.has("y") &&
+               m.data.at("x").as_double() == target_x &&
+               m.data.at("y").as_double() == target_y;
+    }
+    if (m.type == "move.snapshot") {
+        if (!m.data.has("xs") || !m.data.has("ys")) return false;
+        const auto& xs = m.data.at("xs").as_array();
+        const auto& ys = m.data.at("ys").as_array();
+        for (std::size_t i = 0; i < xs.size() && i < ys.size(); ++i) {
+            if (xs[i].as_double() == target_x && ys[i].as_double() == target_y) return true;
+        }
+    }
+    return false;
 }
 
 } // namespace
@@ -308,19 +327,26 @@ TEST(game_server_handles_movement_after_login) {
     // 逐帧推进：先出现中间位置，最终到达目标（都不是确认帧）。
     fw::SessionMessage intermediate;
     ASSERT_TRUE(inbox.waitForFrame(
-        "move.update", std::chrono::seconds(12),
+        "*", std::chrono::seconds(12),
         [](const fw::SessionMessage& m) {
-            const double x = m.data.at("x").as_double();
-            return x > 0.5 && x < 20.0;
+            if (m.type == "move.update" && m.data.has("x")) {
+                const double x = m.data.at("x").as_double();
+                return x > 0.5 && x < 20.0;
+            }
+            if (m.type == "move.snapshot" && m.data.has("xs")) {
+                for (const auto& value : m.data.at("xs").as_array()) {
+                    if (value.as_double() > 0.5 && value.as_double() < 20.0) return true;
+                }
+            }
+            return false;
         },
         &intermediate));
 
     fw::SessionMessage final_frame;
     ASSERT_TRUE(inbox.waitForFrame(
-        "move.update", std::chrono::seconds(12),
+        "*", std::chrono::seconds(12),
         [](const fw::SessionMessage& m) {
-            return m.data.at("x").as_double() == 20.0 &&
-                   m.data.at("y").as_double() == 10.0;
+            return frameReportsPosition(m, 20.0, 10.0);
         },
         &final_frame));
 
@@ -385,10 +411,9 @@ TEST(game_server_persists_character_across_logins) {
         // 等权威位置到达后再断线，落库应保存最终坐标。
         fw::SessionMessage arrived;
         ASSERT_TRUE(inbox.waitForFrame(
-            "move.update", std::chrono::seconds(12),
+            "*", std::chrono::seconds(12),
             [](const fw::SessionMessage& m) {
-                return m.data.at("x").as_double() == 30.0 &&
-                       m.data.at("y").as_double() == 40.0;
+                return frameReportsPosition(m, 30.0, 40.0);
             },
             &arrived));
 
@@ -553,10 +578,9 @@ TEST(game_server_broadcasts_movement_to_nearby_players) {
     // 第二个玩家的收件箱里应出现逐帧推送（seq = 0），最终到达目标。
     fw::SessionMessage broadcast;
     ASSERT_TRUE(secondInbox.waitForFrame(
-        "move.update", std::chrono::seconds(12),
+        "*", std::chrono::seconds(12),
         [](const fw::SessionMessage& m) {
-            return m.data.at("x").as_double() == 10.0 &&
-                   m.data.at("y").as_double() == 10.0;
+            return frameReportsPosition(m, 10.0, 10.0);
         },
         &broadcast));
     ASSERT_EQ(broadcast.seq, 0u);

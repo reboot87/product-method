@@ -37,6 +37,7 @@ enum class AuditEventType : std::uint8_t {
     SilverChange,  // 银两变动
     LevelUp,       // 升级
     AdminAction,   // 运营操作
+    SecurityViolation,  // 安全违规：越界输入、未知消息、未登录访问、速率超限
 };
 
 // 审计事件类型 -> 稳定字符串名。
