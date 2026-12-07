@@ -168,9 +168,15 @@ inline constexpr unsigned char kColorAmbientTint[] = {168, 168, 156, 230};
 
 // ---- 移动预测与插值 ----
 // 世界坐标单位与服务端 schema 的 target_x/target_y 一致，渲染时再乘 kDefaultTilePixels。
-inline constexpr double kDefaultMoveSpeedPerSecond = 160.0;
+// 必须与服务端 kDefaultMoveSpeedPerSecond 一致：客户端本地预测以同样速度
+// 朝目标推进，服务端每帧推送权威坐标，两者同步才不会出现拉扯或瞬移。
+inline constexpr double kDefaultMoveSpeedPerSecond = 12.0;
 inline constexpr double kDefaultInterpolationSpeedPerSecond = 240.0;
 inline constexpr double kArrivalEpsilon = 0.5;
+// 和解阈值：权威坐标与本地渲染位置的偏差超过此值才拉回（世界单位）。
+// 服务端逐帧推的是"当前进度点"而非终点，正常网络延迟下本地预测会略微领先，
+// 阈值内不干预，避免每帧把目标拉回导致角色原地踏步。
+inline constexpr double kReconcileErrorThreshold = 12.0;
 inline constexpr std::int64_t kFloatingTextLifetimeMs = 900;
 inline constexpr std::int64_t kChatHistoryLimit = 40;
 inline constexpr std::int64_t kEventLogLimit = 20;

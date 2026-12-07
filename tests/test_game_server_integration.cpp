@@ -60,6 +60,30 @@ public:
         return false;
     }
 
+    // 在总超时内等待并取出第一条满足谓词的指定类型消息。
+    // 与 waitForType + take 分开调用不同：谓词直接在锁内判定，
+    // 不会因单次条件变量的虚假超时漏掉随后到达的帧。
+    template <class Predicate>
+    bool waitForFrame(const std::string& type, std::chrono::milliseconds timeout,
+                      Predicate predicate, fw::SessionMessage* out) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        const bool found = cv_.wait_for(lock, timeout, [&] {
+            for (const auto& message : messages_) {
+                if (message.type == type && predicate(message)) return true;
+            }
+            return false;
+        });
+        if (!found) return false;
+        for (auto it = messages_.begin(); it != messages_.end(); ++it) {
+            if (it->type == type && predicate(*it)) {
+                if (out != nullptr) *out = *it;
+                messages_.erase(it);
+                return true;
+            }
+        }
+        return false;
+    }
+
     std::size_t count() {
         std::lock_guard<std::mutex> lock(mutex_);
         return messages_.size();
@@ -270,17 +294,35 @@ TEST(game_server_handles_movement_after_login) {
     ASSERT_TRUE(exchange(client, &inbox, "session.login", login, "session.login_result",
                           &loginReply));
 
-    // 再移动。
+    // 再移动：目标设得近一些，避免测试等待太久。
     Json move = Json::Object{};
-    move["target_x"] = Json(321.0);
-    move["target_y"] = Json(-654.0);
+    move["target_x"] = Json(20.0);
+    move["target_y"] = Json(10.0);
     fw::SessionMessage moveReply;
     ASSERT_TRUE(exchange(client, &inbox, "move.request", move, "move.update", &moveReply));
 
-    // 服务端权威结算：回复的坐标必须等于请求的目标。
-    ASSERT_EQ(moveReply.data.at("x").as_double(), 321.0);
-    ASSERT_EQ(moveReply.data.at("y").as_double(), -654.0);
+    // 确认帧是起点，不是终点——收到请求时绝不瞬移。
     ASSERT_TRUE(moveReply.data.has("tick"));
+    ASSERT_TRUE(moveReply.data.at("x").as_double() < 20.0);
+
+    // 逐帧推进：先出现中间位置，最终到达目标（都不是确认帧）。
+    fw::SessionMessage intermediate;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "move.update", std::chrono::seconds(12),
+        [](const fw::SessionMessage& m) {
+            const double x = m.data.at("x").as_double();
+            return x > 0.5 && x < 20.0;
+        },
+        &intermediate));
+
+    fw::SessionMessage final_frame;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "move.update", std::chrono::seconds(12),
+        [](const fw::SessionMessage& m) {
+            return m.data.at("x").as_double() == 20.0 &&
+                   m.data.at("y").as_double() == 10.0;
+        },
+        &final_frame));
 
     client->close();
 }
@@ -335,10 +377,20 @@ TEST(game_server_persists_character_across_logins) {
                               &loginReply));
 
         Json move = Json::Object{};
-        move["target_x"] = Json(555.0);
-        move["target_y"] = Json(666.0);
+        move["target_x"] = Json(30.0);
+        move["target_y"] = Json(40.0);
         fw::SessionMessage moveReply;
         ASSERT_TRUE(exchange(client, &inbox, "move.request", move, "move.update", &moveReply));
+
+        // 等权威位置到达后再断线，落库应保存最终坐标。
+        fw::SessionMessage arrived;
+        ASSERT_TRUE(inbox.waitForFrame(
+            "move.update", std::chrono::seconds(12),
+            [](const fw::SessionMessage& m) {
+                return m.data.at("x").as_double() == 30.0 &&
+                       m.data.at("y").as_double() == 40.0;
+            },
+            &arrived));
 
         client->close();
     }
@@ -359,8 +411,8 @@ TEST(game_server_persists_character_across_logins) {
         ASSERT_TRUE(exchange(client, &inbox, "session.login", login, "session.login_result",
                               &loginReply));
 
-        ASSERT_EQ(loginReply.data.at("x").as_double(), 555.0);
-        ASSERT_EQ(loginReply.data.at("y").as_double(), 666.0);
+        ASSERT_EQ(loginReply.data.at("x").as_double(), 30.0);
+        ASSERT_EQ(loginReply.data.at("y").as_double(), 40.0);
 
         client->close();
     }
@@ -494,18 +546,20 @@ TEST(game_server_broadcasts_movement_to_nearby_players) {
 
     // 第一个玩家移动：第二个玩家应收到广播。
     Json move = Json::Object{};
-    move["target_x"] = Json(50.0);
-    move["target_y"] = Json(50.0);
+    move["target_x"] = Json(10.0);
+    move["target_y"] = Json(10.0);
     ASSERT_TRUE(first->send(fw::SessionMessage{"move.request", 2, move}).ok());
 
-    // 第二个玩家的收件箱里应出现一个推送帧（seq = 0）。
-    ASSERT_TRUE(secondInbox.waitForType("move.update", std::chrono::seconds(20)));
-
+    // 第二个玩家的收件箱里应出现逐帧推送（seq = 0），最终到达目标。
     fw::SessionMessage broadcast;
-    ASSERT_TRUE(secondInbox.take("move.update", &broadcast));
-    // 广播帧 seq = 0（推送而非请求响应）。
+    ASSERT_TRUE(secondInbox.waitForFrame(
+        "move.update", std::chrono::seconds(12),
+        [](const fw::SessionMessage& m) {
+            return m.data.at("x").as_double() == 10.0 &&
+                   m.data.at("y").as_double() == 10.0;
+        },
+        &broadcast));
     ASSERT_EQ(broadcast.seq, 0u);
-    ASSERT_EQ(broadcast.data.at("x").as_double(), 50.0);
 
     first->close();
     second->close();

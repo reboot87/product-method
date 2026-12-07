@@ -166,16 +166,29 @@ TEST(client_world_predicts_and_reconciles_movement) {
     ASSERT_TRUE(local->render_x > 0.0);
     ASSERT_TRUE(local->render_x < 100.0);
 
+    // 服务端逐帧推送"当前进度点"（与实际推进节奏一致的小步）。
+    // 小幅偏差不覆盖本地目标，角色继续朝终点走，而不是在进度点停住。
     Json update = object();
     update["entity_id"] = Json(1.0);
-    update["x"] = Json(20.0);
+    update["x"] = Json(4.0);
     update["y"] = Json(0.0);
     update["tick"] = Json(5.0);
     world.apply_message(fw::SessionMessage{"move.update", 0, update});
     ASSERT_EQ(world.pending_moves().size(), 0u);
-    world.update(now, 1.0);
-    ASSERT_EQ(world.find_entity(1)->render_x, 20.0);
-    ASSERT_EQ(world.find_entity(1)->render_y, 0.0);
+    ASSERT_EQ(world.find_entity(1)->target_x, 100.0);
+    ASSERT_TRUE(world.find_entity(1)->render_x < 100.0);
+    world.update(now, 0.1);
+    ASSERT_TRUE(world.find_entity(1)->render_x > 2.0);
+
+    // 大幅偏差必须吸附到权威坐标，防止预测漂移失控。
+    Json correction = object();
+    correction["entity_id"] = Json(1.0);
+    correction["x"] = Json(-50.0);
+    correction["y"] = Json(0.0);
+    correction["tick"] = Json(6.0);
+    world.apply_message(fw::SessionMessage{"move.update", 0, correction});
+    ASSERT_EQ(world.find_entity(1)->render_x, -50.0);
+    ASSERT_EQ(world.find_entity(1)->target_x, -50.0);
 }
 
 TEST(client_world_aoi_enter_and_leave) {

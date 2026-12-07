@@ -35,7 +35,8 @@ GameServer::GameServer(ServerConfig config)
       sessions_(config_.rate_limit),
       tick_loop_(TickConfig{config_.ticks_per_second, game::server::kMaxOutboundPerTick,
                           game::server::kMaxInboundPerTick}),
-      dispatcher_(&sessions_, &tick_loop_) {}
+      dispatcher_(&sessions_, &tick_loop_),
+      movements_(game::server::kDefaultMoveSpeedPerSecond, config_.ticks_per_second) {}
 
 GameServer::~GameServer() { stop(); }
 
@@ -72,6 +73,10 @@ fw::Result<void> GameServer::start() {
             metrics_.add_messages_rejected();
         }
     });
+
+    // 4a) 逐帧推进：权威位置按 tick 前进，产生连续中间位置并广播。
+    tick_loop_.set_tick_action(
+        [this](TickLoop::TickContext& ctx) { advance_movements(ctx); });
 
     // 4b) 帧末观测：记录 tick 处理延迟（方案 6.1 的 P99 < 16.6ms 指标）。
     tick_loop_.set_observer([this](std::uint64_t, std::int64_t duration_us) {
@@ -143,8 +148,13 @@ fw::Result<void> GameServer::start() {
             const std::uint64_t session_id = session.id();
             SessionInfo info;
             if (sessions_.find(session_id, &info) && info.player_id != 0) {
-                // 角色离开场景：移出 AOI。
+                // 角色离开场景：移出 AOI、停止推进、落库当前位置。
                 aoi_.remove_receiver(info.player_id);
+                if (const MovementState* state = movements_.find(info.player_id);
+                    state != nullptr) {
+                    persist_position(info.player_id, state->x, state->y);
+                }
+                movements_.remove(info.player_id);
 
                 AuditEvent event;
                 event.type = AuditEventType::Logout;
@@ -324,6 +334,9 @@ void GameServer::bindHandlers() {
 
             sessions_.authenticate(ctx.session_id(), account, record.player_id);
 
+            // 运行时位置初始化：从存档坐标开始，目标即当前点（静止）。
+            movements_.place(record.player_id, record.x, record.y);
+
             // 加入 AOI：登录角色进入场景视野管理。
             aoi_.add_receiver(record.player_id, record.x, record.y);
 
@@ -351,53 +364,95 @@ void GameServer::bindHandlers() {
             *outcome = DispatchOutcome::Ok;
         });
 
-    // 移动：服务端权威结算位置（客户端只发意图目标点）。
+    // 移动：客户端只提交意图目标点；服务端逐帧推进权威位置。
+    //
+    // 这里不直接改坐标、不落库——否则角色会在收到请求时瞬移到终点。
+    // 立即回一帧当前位置作为"请求已接受"的确认；后续每帧由 advance_movements
+    // 广播中间位置，直到到达。这样客户端能看到连续的走路过程。
     dispatcher_.register_handler(
         "move.request", [this](DispatchContext& ctx, const fw::Json& payload,
                                DispatchOutcome* outcome) {
             const auto target_x = static_cast<std::int32_t>(payload.at("target_x").as_double());
             const auto target_y = static_cast<std::int32_t>(payload.at("target_y").as_double());
 
-            // 位置由服务端结算并落档：客户端不得自行决定坐标。
-            auto found = repository_->find_by_id(ctx.player_id());
-            if (!found.ok() || !found.value().has_value()) {
-                *outcome = DispatchOutcome::Rejected;
-                return;
-            }
-            PlayerRecord record = *found.value();
-            record.x = target_x;
-            record.y = target_y;
-            if (!repository_->save(record).ok()) {
-                *outcome = DispatchOutcome::Rejected;
-                return;
-            }
-
-            // AOI：位置变化后更新网格，并广播给视野内的其他玩家。
-            aoi_.move_receiver(ctx.player_id(), record.x, record.y);
-
-            fw::Json update = fw::Json::Object{};
-            update["entity_id"] = fw::Json(static_cast<double>(ctx.player_id()));
-            update["x"] = fw::Json(static_cast<double>(record.x));
-            update["y"] = fw::Json(static_cast<double>(record.y));
-            update["tick"] = fw::Json(static_cast<double>(ctx.tick()));
-            ctx.reply("move.update", update);
-
-            // 广播给视野内的其他接收者（服务端权威的位置同步）。
-            // AOI 给的是玩家 ID，发送需要会话 ID：先做反向映射。
-            AoiBroadcastRequest request;
-            request.source_id = ctx.player_id();
-            request.type = "move.update";
-            request.payload = update.dump();
-            for (const auto target_player_id : aoi_.broadcast_targets(request)) {
-                std::uint64_t target_session_id = 0;
-                if (!sessions_.find_session_by_player(target_player_id, &target_session_id)) {
-                    continue;
+            if (!movements_.set_target(ctx.player_id(), target_x, target_y)) {
+                // 目标与当前点重合：无需广播中间位置，但仍回一帧确认。
+                const MovementState* state = movements_.find(ctx.player_id());
+                if (state == nullptr) {
+                    *outcome = DispatchOutcome::Rejected;
+                    return;
                 }
-                ctx.broadcast_to(target_session_id, "move.update", update);
+                fw::Json ack = fw::Json::Object{};
+                ack["entity_id"] = fw::Json(static_cast<double>(ctx.player_id()));
+                ack["x"] = fw::Json(state->x);
+                ack["y"] = fw::Json(state->y);
+                ack["tick"] = fw::Json(static_cast<double>(ctx.tick()));
+                ctx.reply("move.update", ack);
+                *outcome = DispatchOutcome::Ok;
+                return;
             }
 
+            const MovementState* state = movements_.find(ctx.player_id());
+            fw::Json ack = fw::Json::Object{};
+            ack["entity_id"] = fw::Json(static_cast<double>(ctx.player_id()));
+            ack["x"] = fw::Json(state->x);
+            ack["y"] = fw::Json(state->y);
+            ack["tick"] = fw::Json(static_cast<double>(ctx.tick()));
+            ctx.reply("move.update", ack);
             *outcome = DispatchOutcome::Ok;
         });
+}
+
+void GameServer::advance_movements(TickLoop::TickContext& ctx) {
+    const std::vector<MovementStep> steps = movements_.advance();
+    const std::uint64_t tick = ctx.tick();
+    for (const MovementStep& step : steps) {
+        // 到达时落库一次：位置是低频关键数据，不必每帧写 SQLite。
+        if (step.arrived) {
+            persist_position(step.entity_id, step.x, step.y);
+        }
+
+        // 更新 AOI 网格：每帧都更新，保证视野判定与实际位置一致。
+        aoi_.move_receiver(step.entity_id, static_cast<int>(step.x), static_cast<int>(step.y));
+
+        // 广播节流：中间位置每 N 帧推一次；到达帧无条件推，保证终点可达。
+        if (!step.arrived && tick % game::server::kMoveBroadcastIntervalTicks != 0) {
+            continue;
+        }
+
+        fw::Json update = fw::Json::Object{};
+        update["entity_id"] = fw::Json(static_cast<double>(step.entity_id));
+        update["x"] = fw::Json(step.x);
+        update["y"] = fw::Json(step.y);
+        update["tick"] = fw::Json(static_cast<double>(ctx.tick()));
+
+        AoiBroadcastRequest request;
+        request.source_id = step.entity_id;
+        request.type = "move.update";
+        request.payload = update.dump();
+        for (const auto target_player_id : aoi_.broadcast_targets(request)) {
+            std::uint64_t target_session_id = 0;
+            if (!sessions_.find_session_by_player(target_player_id, &target_session_id)) {
+                continue;
+            }
+            ctx.send(target_session_id, "move.update", 0, update.dump());
+        }
+
+        // 本人也收到逐帧位置：客户端据此和解本地预测。
+        std::uint64_t self_session_id = 0;
+        if (sessions_.find_session_by_player(step.entity_id, &self_session_id)) {
+            ctx.send(self_session_id, "move.update", 0, update.dump());
+        }
+    }
+}
+
+void GameServer::persist_position(std::uint64_t player_id, double x, double y) {
+    auto found = repository_->find_by_id(player_id);
+    if (!found.ok() || !found.value().has_value()) return;
+    PlayerRecord record = *found.value();
+    record.x = static_cast<std::int32_t>(x);
+    record.y = static_cast<std::int32_t>(y);
+    (void)repository_->save(record);
 }
 
 } // namespace game::apps

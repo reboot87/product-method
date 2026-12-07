@@ -177,7 +177,7 @@ docs/adr/                   架构决策记录
 
 ## 7. 客户端设计（SDL2，完整交付）
 
-- **渲染**：`SDL_CreateWindow` + `SDL_Renderer`，纹理缓存按 key 复用，精灵批处理，视口跟随，服务端 10Hz 状态 + 客户端每帧插值与预测回滚。
+- **渲染**：`SDL_CreateWindow` + `SDL_Renderer`，纹理缓存按 key 复用，精灵批处理，视口跟随；服务端按逻辑帧逐 tick 推进权威位置（约 30Hz 广播中间点），客户端每帧按同速插值与和解——点到目标必须看得到连续走路过程，不得瞬移。
 - **输入**：SDL 事件队列，键盘快捷技能栏，鼠标点地寻路（只发目标点），手柄可选支持。
 - **音频**：SDL_mixer 必需依赖，音效 + BGM；缺失依赖时启动失败并给出明确错误，不静默降级。
 - **UI**：SDL_ttf 绘制文字；技能栏、血条、背包、任务追踪即时模式绘制，不引入第三方 UI 框架。
@@ -246,7 +246,8 @@ docs/adr/                   架构决策记录
 | 交付物 | 位置 | 说明 |
 |--------|------|------|
 | 服务端会话层 | `framework/net/session_server.{hpp,cpp}` | accept + 服务端主动推送；与客户端会话层并列，不破坏既有 API |
-| 逻辑帧循环 | `game/server/tick_loop.{hpp,cpp}` | 固定 60 tick/s，网络 IO 与逻辑解耦；帧内单线程、帧末批量广播 |
+| 逻辑帧循环 | `game/server/tick_loop.{hpp,cpp}` | 固定 60 tick/s，网络 IO 与逻辑解耦；帧内单线程、帧末批量广播；`TickAction` 支持无入站消息时的逐帧推进 |
+| 权威移动 | `game/server/movement_system.{hpp,cpp}` | 客户端只发目标点；服务端按 tick 以固定速度推进当前位置并广播中间点，到达后落库一次；杜绝收到请求即瞬移 |
 | 会话注册表 | `game/server/session_registry.{hpp,cpp}` | 登录态、每会话速率限制、每 IP 连接数限制、玩家↔会话反向索引 |
 | 消息分发 | `game/server/dispatcher.{hpp,cpp}` | 先限流后解析；协议 schema 逐字段校验；未登录不得访问业务消息 |
 | AOI 广播 | `game/server/aoi_broadcaster.{hpp,cpp}` | 兴趣过滤 + 距离裁剪；复杂度取决于视野内实体数，与场景总数无关 |

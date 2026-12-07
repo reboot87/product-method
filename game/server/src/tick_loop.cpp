@@ -108,6 +108,11 @@ void TickLoop::run_tick(std::chrono::steady_clock::time_point frame_start) {
     }
     processed_.fetch_add(batch.size(), std::memory_order_relaxed);
 
+    // 2b) 逐帧推进：无论本帧是否有入站消息都执行，保证连续状态按 tick 前进。
+    if (tick_action_) {
+        tick_action_(context);
+    }
+
     // 3) 帧末批量广播。
     if (broadcaster_ && !context.out_.empty()) {
         // 超出单帧上限的部分丢弃：广播风暴必须被限制，

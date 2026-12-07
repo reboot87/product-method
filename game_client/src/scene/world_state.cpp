@@ -200,19 +200,24 @@ void WorldState::apply_move_update(const fw::Json& data) {
         return;
     }
 
-    // 和解：确认 tick 之前发出的预测输入已从队列移除；
-    // 仍未被确认的输入继续按目标点推进，从而保持移动手感。
+    // 和解：服务端逐帧推送的是"当前进度点"，不是本次移动的终点。
+    // 因此只把权威坐标用于纠正渲染偏差，绝不覆盖本地预测目标——
+    // 否则每收到一帧就把 target 拉回当前位置，角色会看起来原地踏步。
     pending_moves_.erase(
         std::remove_if(pending_moves_.begin(), pending_moves_.end(),
                        [tick](const PendingMove& move) { return move.issued_tick <= tick; }),
         pending_moves_.end());
-    if (pending_moves_.empty()) {
+    const double drift = distance(entity.render_x, entity.render_y, x, y);
+    if (drift > kReconcileErrorThreshold) {
+        // 偏差过大（预测与权威不一致、被服务端纠正或长时间停顿）：
+        // 直接吸附到权威坐标，并放弃在途预测目标。
+        entity.render_x = x;
+        entity.render_y = y;
         entity.target_x = x;
         entity.target_y = y;
-    } else {
-        entity.target_x = pending_moves_.back().target_x;
-        entity.target_y = pending_moves_.back().target_y;
+        pending_moves_.clear();
     }
+    // 偏差在阈值内：保留 entity.target_*（本地最终目标），继续平滑走过去。
 }
 
 void WorldState::apply_aoi(const fw::SessionMessage& message) {

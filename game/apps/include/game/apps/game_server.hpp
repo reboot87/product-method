@@ -29,6 +29,7 @@
 #include "game/server/audit_log.hpp"
 #include "game/server/dispatcher.hpp"
 #include "game/server/metrics.hpp"
+#include "game/server/movement_system.hpp"
 #include "game/server/ops_endpoints.hpp"
 #include "game/server/session_registry.hpp"
 #include "game/server/tick_loop.hpp"
@@ -45,6 +46,8 @@ using game::server::ServerMetrics;
 using game::server::AuditLog;
 using game::server::AoiBroadcaster;
 using game::server::AoiBroadcastRequest;
+using game::server::MovementState;
+using game::server::MovementSystem;
 using game::server::OutboundMessage;
 using game::server::InboundMessage;
 using game::server::PlayerRecord;
@@ -122,6 +125,10 @@ public:
 private:
     // 绑定业务用例。
     void bindHandlers();
+    // 逐帧推进权威移动并广播位置更新。
+    void advance_movements(TickLoop::TickContext& ctx);
+    // 把实体位置落库（到达目标时调用，避免每帧写库）。
+    void persist_position(std::uint64_t player_id, double x, double y);
 
     ServerConfig config_;
 
@@ -148,6 +155,8 @@ private:
     SessionRegistry sessions_;
     TickLoop tick_loop_;
     GameDispatcher dispatcher_;
+    // 权威运行时位置：逻辑帧单线程访问。
+    MovementSystem movements_;
 
     // 传输。
     std::unique_ptr<fw::IServerSessionListener> listener_;

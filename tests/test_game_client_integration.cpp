@@ -85,7 +85,7 @@ GameClientAppConfig make_client_config(const std::string& endpoint,
     return config;
 }
 
-void pump_until(GameClientApp& app, const std::function<bool()>& predicate, int max_frames = 2000) {
+void pump_until(GameClientApp& app, const std::function<bool()>& predicate, int max_frames = 5000) {
     const auto start = std::chrono::steady_clock::now();
     for (int i = 0; i < max_frames && !predicate(); ++i) {
         app.pump_once(std::chrono::steady_clock::now(), 0.01);
@@ -111,16 +111,21 @@ TEST(game_client_e2e_login_and_authoritative_move) {
     ASSERT_TRUE(app.world().has_local_player());
 
     const auto player_id = app.world().local_player_id();
-    app.request_move_to(150.0, 250.0);
-    pump_until(app, [&app, player_id] {
+    app.request_move_to(20.0, 20.0);
+
+    // 走路过程可见：渲染坐标出现过严格位于起点与终点之间的中间值。
+    bool saw_intermediate = false;
+    pump_until(app, [&app, player_id, &saw_intermediate] {
         const EntityState* local = app.world().find_entity(player_id);
-        return local != nullptr && local->authoritative_x == 150.0 &&
-               local->authoritative_y == 250.0;
+        if (local == nullptr) return false;
+        if (local->render_x > 0.1 && local->render_x < 19.9) saw_intermediate = true;
+        return local->authoritative_x == 20.0 && local->authoritative_y == 20.0;
     });
     const EntityState* local = app.world().find_entity(player_id);
     ASSERT_TRUE(local != nullptr);
-    ASSERT_EQ(local->authoritative_x, 150.0);
-    ASSERT_EQ(local->authoritative_y, 250.0);
+    ASSERT_EQ(local->authoritative_x, 20.0);
+    ASSERT_EQ(local->authoritative_y, 20.0);
+    ASSERT_TRUE(saw_intermediate);
     app.shutdown();
 }
 

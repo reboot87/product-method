@@ -18,6 +18,22 @@ namespace game::server {
 // 玩家 ID 起始值：避开 0（0 表示无效 ID）。
 inline constexpr std::uint64_t kFirstPlayerId = 1000;
 
+// ---- 服务端权威移动 ----
+//
+// 客户端只提交意图目标点，服务端按固定速度逐 tick 推进当前位置。
+// 这两个默认值必须匹配 tick 率：每帧步长 = 速度 / tick率。
+// 默认 12 单位/秒：一屏约 40 单位，横穿一屏约 3.3 秒——这是能清楚看到
+// 走路过程的速度；过快（如 120/s）会让点击看起来像瞬移。
+// 120 tick/s 下每帧推进 0.1 单位。
+inline constexpr double kDefaultMoveSpeedPerSecond = 12.0;
+inline constexpr std::uint32_t kDefaultMoveTicksPerSecond = 120;
+// 到达判定阈值（世界单位）：距离小于该值即吸附到目标并停止推进。
+inline constexpr double kMoveArrivalEpsilon = 0.5;
+// 位置广播间隔（tick 数）：每 N 帧推一次中间位置。
+// 120 tick/s 下每 4 帧约 33ms，既能看到连续移动，又避免每帧都发消息
+// 造成广播风暴（500 人同屏时尤其关键）。到达帧无条件广播。
+inline constexpr std::uint64_t kMoveBroadcastIntervalTicks = 4;
+
 // 会话心跳间隔：服务端多久主动发一次 ping。
 inline constexpr std::int64_t kHeartbeatIntervalMs = 5000;
 

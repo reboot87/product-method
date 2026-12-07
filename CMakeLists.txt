@@ -156,6 +156,7 @@ add_library(game_server STATIC
     game/server/src/tick_loop.cpp
     game/server/src/session_registry.cpp
     game/server/src/dispatcher.cpp
+    game/server/src/movement_system.cpp
     game/server/src/aoi_broadcaster.cpp
     game/server/src/audit_log.cpp
     game/server/src/metrics.cpp

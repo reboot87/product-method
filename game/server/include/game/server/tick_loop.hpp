@@ -98,6 +98,10 @@ public:
 
     // 入站消息处理回调：在逻辑线程执行，禁止阻塞。
     using MessageHandler = std::function<void(const InboundMessage&, TickContext&)>;
+    // 逐帧推进回调：即使本帧没有入站消息也会调用。
+    // 用于权威的连续状态推进（如移动），保证位置按 tick 平滑变化而非在
+    // 收到请求时一步到位。在消息处理之后、帧末广播之前执行。
+    using TickAction = std::function<void(TickContext&)>;
     // 帧末批量广播回调：在逻辑线程执行，负责真正写 socket。
     using Broadcaster = std::function<void(const std::vector<OutboundMessage>&)>;
     // 每帧结束回调：用于统计 tick 耗时等可观测性。
@@ -111,6 +115,7 @@ public:
     TickLoop& operator=(const TickLoop&) = delete;
 
     void set_handler(MessageHandler handler) { handler_ = std::move(handler); }
+    void set_tick_action(TickAction action) { tick_action_ = std::move(action); }
     void set_broadcaster(Broadcaster broadcaster) { broadcaster_ = std::move(broadcaster); }
     void set_observer(TickObserver observer) { observer_ = std::move(observer); }
 
@@ -139,6 +144,7 @@ private:
 
     TickConfig config_;
     MessageHandler handler_;
+    TickAction tick_action_;
     Broadcaster broadcaster_;
     TickObserver observer_;
 
