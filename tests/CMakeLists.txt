@@ -142,6 +142,17 @@ target_compile_definitions(unit_game_chaos PRIVATE
                           GAME_CLIENT_EXECUTABLE="$<TARGET_FILE:game-client>")
 deploy_sdl2_runtime(unit_game_chaos)
 
+# 第 9 步运维组：备份恢复演练、schema 迁移、运维 CLI 真实二进制验证。
+add_executable(unit_game_ops
+    ${TEST_COMMON_SOURCES}
+    test_game_ops.cpp
+)
+target_link_libraries(unit_game_ops PRIVATE game_apps game_server game_infrastructure
+                      game_domain game_protocol framework)
+target_compile_definitions(unit_game_ops PRIVATE
+                          GAME_OPS_TOOL_EXECUTABLE="$<TARGET_FILE:game-ops-tool>")
+target_link_libraries(unit_game_ops PRIVATE fw_sqlite)
+
 # 集成组：端到端集成用例。
 add_executable(unit_integration
     ${TEST_COMMON_SOURCES}
@@ -169,6 +180,7 @@ foreach(test_target
         unit_game_protocol
         unit_game_server
         unit_game_security
+        unit_game_ops
         unit_game_server_integration
         unit_game_dependencies
         unit_game_client
@@ -252,6 +264,7 @@ register_robust_test(unit_game_protocol unit_game_protocol --stdio-helper=$<TARG
 register_robust_test(unit_game_server unit_game_server --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_server_integration unit_game_server_integration --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_security unit_game_security --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_ops unit_game_ops --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_dependencies unit_game_dependencies --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_client unit_game_client --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_client_process unit_game_client_process --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
@@ -269,6 +282,7 @@ set_tests_properties(unit_transport_native unit_transport_asio PROPERTIES TIMEOU
 set_tests_properties(unit_concurrency PROPERTIES TIMEOUT 600)
 set_tests_properties(unit_game_client_process PROPERTIES TIMEOUT 180)
 set_tests_properties(unit_game_chaos PROPERTIES TIMEOUT 300)
+set_tests_properties(unit_game_ops PROPERTIES TIMEOUT 180)
 
 # 短时稳定性探针：仅 Linux 编译（依赖 /proc 采样），CI stability job 在 Ubuntu 跑。
 # 不注册为 add_test，避免常规 ctest 被压测拖慢；由 tools/stability_gate.sh 驱动。

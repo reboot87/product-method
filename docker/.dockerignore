@@ -1,0 +1,17 @@
+# 构建上下文瘦身：只把源码、配置、vendor 归档送进镜像。
+build/
+data/
+.git/
+.workbuddy/
+demo-verify/
+*.exe
+*.o
+*.obj
+__pycache__/
+*.pyc
+
+# vendor 解包产物不入库，进入容器后由 prepare_vendor.sh 从归档重建。
+third_party/vendor/SDL2-2.30.12/
+third_party/vendor/SDL2_ttf-2.24.0/
+third_party/vendor/SDL2_mixer-2.8.0/
+third_party/vendor/sqlite-amalgamation-3450200/

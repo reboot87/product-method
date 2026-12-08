@@ -16,12 +16,14 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <psapi.h>
 using socket_t = SOCKET;
 constexpr socket_t kInvalidSocket = INVALID_SOCKET;
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 using socket_t = int;
@@ -140,6 +142,43 @@ std::string locate_config_directory() {
     return {};
 }
 
+// 真实进程资源采样：峰值常驻内存与 CPU 核·秒。
+// Windows 用 GetProcessMemoryInfo/GetProcessTimes，Linux 用 rusage/clock。
+struct ResourceUsage {
+    double peak_rss_mb{0.0};
+    double cpu_core_seconds{0.0};
+};
+
+ResourceUsage sample_resource_usage() {
+    ResourceUsage usage;
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS counters{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) {
+        usage.peak_rss_mb = static_cast<double>(counters.PeakWorkingSetSize) /
+                            (1024.0 * 1024.0);
+    }
+    FILETIME create{}, exit{}, kernel{}, user{};
+    if (GetProcessTimes(GetCurrentProcess(), &create, &exit, &kernel, &user)) {
+        const auto to_seconds = [](const FILETIME& time) {
+            return (static_cast<double>(time.dwHighDateTime) * 4294967296.0 +
+                    static_cast<double>(time.dwLowDateTime)) /
+                   10000000.0;
+        };
+        usage.cpu_core_seconds = to_seconds(kernel) + to_seconds(user);
+    }
+#else
+    rusage usage_info{};
+    if (getrusage(RUSAGE_SELF, &usage_info) == 0) {
+        usage.peak_rss_mb = static_cast<double>(usage_info.ru_maxrss) / 1024.0; // KB -> MB
+        usage.cpu_core_seconds = static_cast<double>(usage_info.ru_utime.tv_sec) +
+                                 static_cast<double>(usage_info.ru_stime.tv_sec) +
+                                 static_cast<double>(usage_info.ru_utime.tv_usec) / 1000000.0 +
+                                 static_cast<double>(usage_info.ru_stime.tv_usec) / 1000000.0;
+    }
+#endif
+    return usage;
+}
+
 } // namespace
 
 CapacityResult run_capacity_probe(const CapacityConfig& config) {
@@ -154,7 +193,7 @@ CapacityResult run_capacity_probe(const CapacityConfig& config) {
     game::apps::ServerConfig server_config;
     server_config.listen_endpoint = "tcp://127.0.0.1:" + std::to_string(config.port);
     server_config.config_directory = locate_config_directory();
-    server_config.database_path = ":memory:";
+    server_config.database_path = config.database_path;
     server_config.ticks_per_second = config.ticks_per_second;
     // 容量测试所有连接来自 127.0.0.1：必须放开每 IP 限制，否则 8 个之后全被拒。
     server_config.rate_limit.max_connections_per_ip = config.virtual_players + 1;
@@ -202,6 +241,8 @@ CapacityResult run_capacity_probe(const CapacityConfig& config) {
     const auto deadline = clock::now() + config.duration;
     std::vector<double> rtt_samples;
     rtt_samples.reserve(config.virtual_players * 4);
+    std::uint64_t bytes_sent = 0;
+    std::uint64_t bytes_received = 0;
 
     const auto move_payload = [](double x, double y) {
         fw::Json payload = fw::Json::Object{};
@@ -276,10 +317,11 @@ CapacityResult run_capacity_probe(const CapacityConfig& config) {
                 const std::size_t index = static_cast<std::size_t>(player - players.data());
                 const std::string& frame = login_bytes[index];
 #ifdef _WIN32
-                (void)send(player->fd, frame.data(), static_cast<int>(frame.size()), 0);
+                const int sent = send(player->fd, frame.data(), static_cast<int>(frame.size()), 0);
 #else
-                (void)send(player->fd, frame.data(), frame.size(), 0);
+                const auto sent = send(player->fd, frame.data(), frame.size(), 0);
 #endif
+                if (sent > 0) bytes_sent += static_cast<std::uint64_t>(sent);
                 player->next_move_at = clock::now() + std::chrono::seconds(1);
             }
 
@@ -291,6 +333,9 @@ CapacityResult run_capacity_probe(const CapacityConfig& config) {
 #else
                 const auto received = ::recv(player->fd, buffer.data(), buffer.size(), 0);
 #endif
+                if (received > 0) {
+                    bytes_received += static_cast<std::uint64_t>(received);
+                }
                 if (received <= 0) {
                     close_socket(player->fd);
                     player->fd = kInvalidSocket;
@@ -365,10 +410,11 @@ CapacityResult run_capacity_probe(const CapacityConfig& config) {
                 const double ty = static_cast<double>((index / 200) % 200);
                 const std::string frame = move_payload(tx, ty);
 #ifdef _WIN32
-                (void)send(player->fd, frame.data(), static_cast<int>(frame.size()), 0);
+                const int sent = send(player->fd, frame.data(), static_cast<int>(frame.size()), 0);
 #else
-                (void)send(player->fd, frame.data(), frame.size(), 0);
+                const auto sent = send(player->fd, frame.data(), frame.size(), 0);
 #endif
+                if (sent > 0) bytes_sent += static_cast<std::uint64_t>(sent);
                 player->move_pending = true;
                 player->pending_at = clock::now();
                 const auto interval = std::chrono::milliseconds(
@@ -392,6 +438,11 @@ CapacityResult run_capacity_probe(const CapacityConfig& config) {
     result.tick_p50_ms = server.metrics().tick_latency().percentile(0.50);
     result.broadcast_p99_ms = server.metrics().broadcast_latency().percentile(0.99);
     result.move_rtt_p99_ms = percentile(rtt_samples, 0.99);
+    result.bytes_sent = bytes_sent;
+    result.bytes_received = bytes_received;
+    const auto resources = sample_resource_usage();
+    result.peak_rss_mb = resources.peak_rss_mb;
+    result.cpu_core_seconds = resources.cpu_core_seconds;
     result.tick_bucket_boundaries = server.metrics().tick_latency().boundaries();
     result.tick_bucket_counts = server.metrics().tick_latency().bucket_counts();
     // 验收口径 = 方案原文的「P99 < 阈值」：

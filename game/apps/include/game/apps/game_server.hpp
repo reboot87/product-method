@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -96,6 +97,11 @@ public:
 
     // 运行主循环直到 stop()。逻辑帧在独立线程，主线程在此等待。
     void run();
+
+    // 带外部停机谓词的运行循环：返回 true 时主动触发优雅停机。
+    // 供进程入口把 signal handler 的 volatile sig_atomic_t 标志传进来——
+    // signal handler 本身只置标志，不做锁/线程/IO 等非 async-signal-safe 操作。
+    void run(const std::function<bool()>& stop_requested);
 
     // 停止：停止逻辑帧、关闭所有连接、关闭数据库。幂等。
     void stop();

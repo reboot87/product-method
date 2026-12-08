@@ -2,26 +2,29 @@
 //
 // 用法：
 //   game-server [--listen tcp://127.0.0.1:8080] [--config <目录>] [--db <路径>]
+//               [--ops tcp://0.0.0.0:9090] [--config-file <文件>]
 //
-// 默认值面向本地开发；生产部署用命令行参数或环境变量覆盖。
+// 配置优先级（高到低）：命令行 > APP_* 环境变量 > 配置文件 > 代码默认值。
+// 这样 Docker 镜像内不含环境特定配置，运维通过环境变量注入即可。
+// 环境变量映射：APP_GAME_LISTEN_ENDPOINT / APP_GAME_CONFIG_DIRECTORY /
+//              APP_GAME_DATABASE_PATH / APP_GAME_OPS_ENDPOINT /
+//              APP_GAME_TICKS_PER_SECOND / APP_GAME_MAX_CONNECTIONS。
 
 #include <cstdio>
 #include <cstdlib>
 #include <csignal>
 #include <string>
 
+#include "framework/core/config.hpp"
 #include "game/apps/game_server.hpp"
 
 namespace {
 
-game::apps::GameServer* g_server = nullptr;
+// signal handler 里只做 async-signal-safe 的操作：置 sig_atomic_t 标志。
+// 真正的停机（关连接、drain、落库）由主循环检测到标志后执行。
+volatile sig_atomic_t g_stop_requested = 0;
 
-void handleSignal(int) {
-    // 信号处理里不做复杂操作：只置标志，由主循环退出并完成优雅停机。
-    if (g_server != nullptr) {
-        g_server->stop();
-    }
-}
+void handleSignal(int) { g_stop_requested = 1; }
 
 std::string argumentValue(int argc, char** argv, const std::string& name,
                           const std::string& fallback) {
@@ -33,40 +36,61 @@ std::string argumentValue(int argc, char** argv, const std::string& name,
     return fallback;
 }
 
+// 命令行显式给出的参数优先；否则取环境变量/配置文件解析出的值。
+std::string choose(const std::string& cli_value, const fw::Config& config,
+                   const std::string& key, const std::string& fallback) {
+    if (!cli_value.empty()) return cli_value;
+    return config.get(key, fallback);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
-    game::apps::ServerConfig config;
-    config.listen_endpoint = argumentValue(argc, argv, "--listen", config.listen_endpoint);
-    config.config_directory = argumentValue(argc, argv, "--config", config.config_directory);
-    config.database_path = argumentValue(argc, argv, "--db", config.database_path);
-    // 运维端点（健康检查与指标）：可选。
-    config.ops_endpoint = argumentValue(argc, argv, "--ops", config.ops_endpoint);
+    // 外部化配置：默认读 config/app.conf，可通过 --config-file 覆盖。
+    // 环境变量优先于文件内容（APP_ 前缀，framework::Config 提供）。
+    const std::string config_file =
+        argumentValue(argc, argv, "--config-file", "config/app.conf");
+    fw::Config config;
+    config.load_file(config_file);
+    config.load_environment();
 
-    game::apps::GameServer server(config);
+    game::apps::ServerConfig server_config;
+    server_config.listen_endpoint =
+        choose(argumentValue(argc, argv, "--listen", ""), config,
+               "server.game_listen_endpoint", server_config.listen_endpoint);
+    server_config.config_directory =
+        choose(argumentValue(argc, argv, "--config", ""), config,
+               "server.game_config_directory", server_config.config_directory);
+    server_config.database_path =
+        choose(argumentValue(argc, argv, "--db", ""), config,
+               "server.game_database_path", server_config.database_path);
+    server_config.ops_endpoint =
+        choose(argumentValue(argc, argv, "--ops", ""), config,
+               "server.game_ops_endpoint", server_config.ops_endpoint);
+
+    game::apps::GameServer server(server_config);
     auto started = server.start();
     if (!started.ok()) {
         std::fprintf(stderr, "服务端启动失败: %s\n", started.error().message.c_str());
         return 1;
     }
 
-    g_server = &server;
     std::signal(SIGINT, handleSignal);
     std::signal(SIGTERM, handleSignal);
 
     std::printf("游戏服务端已启动\n");
     std::printf("  监听端点: %s\n", server.endpoint().c_str());
-    std::printf("  配置目录: %s\n", config.config_directory.c_str());
-    std::printf("  存档路径: %s\n", config.database_path.c_str());
-    if (!config.ops_endpoint.empty()) {
+    std::printf("  配置目录: %s\n", server_config.config_directory.c_str());
+    std::printf("  存档路径: %s\n", server_config.database_path.c_str());
+    if (!server_config.ops_endpoint.empty()) {
         std::printf("  运维端点: %s (/healthz /readyz /metrics)\n",
-                    config.ops_endpoint.c_str());
+                    server_config.ops_endpoint.c_str());
     }
     std::fflush(stdout);
 
-    server.run();
+    // signal handler 只置标志；stop() 在这里（普通控制流）执行，保证优雅停机。
+    server.run([] { return g_stop_requested != 0; });
 
-    g_server = nullptr;
     std::printf("游戏服务端已停止\n");
     return 0;
 }

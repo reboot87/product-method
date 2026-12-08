@@ -246,8 +246,18 @@ fw::Result<void> GameServer::start() {
     return {};
 }
 void GameServer::run() {
+    run([] { return false; });
+}
+
+void GameServer::run(const std::function<bool()>& stop_requested) {
     while (running_.load(std::memory_order_acquire) &&
            !stopping_.load(std::memory_order_acquire)) {
+        // 外部停机信号（SIGTERM/SIGINT）：在主循环里做真正的优雅停机，
+        // 而不是在 signal handler 里调用含锁与 IO 的 stop()。
+        if (stop_requested && stop_requested()) {
+            stop();
+            break;
+        }
         // 驱动 accept：连接接入由主循环完成，逻辑帧线程只处理逻辑。
         if (listener_) {
             listener_->poll_accept();

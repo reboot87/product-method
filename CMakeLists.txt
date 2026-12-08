@@ -200,6 +200,12 @@ target_link_libraries(game-config-tool PRIVATE game_infrastructure game_protocol
 apply_project_warnings(game-config-tool)
 apply_sanitizers(game-config-tool)
 
+# ============ game-ops-tool：备份/恢复/schema 运维工具 ============
+add_executable(game-ops-tool tools/game_ops_tool_main.cpp)
+target_link_libraries(game-ops-tool PRIVATE game_infrastructure game_server game_protocol framework)
+apply_project_warnings(game-ops-tool)
+apply_sanitizers(game-ops-tool)
+
 # ============ 容量探针：500 人同屏容量门禁 ============
 # 单线程 poll 复用驱动大量虚拟玩家，避免压测客户端自身成为瓶颈。
 add_executable(game-capacity-probe
@@ -211,6 +217,8 @@ target_link_libraries(game-capacity-probe PRIVATE game_apps game_server game_inf
                       game_domain game_protocol framework)
 if(WIN32)
     target_compile_definitions(game-capacity-probe PRIVATE _WIN32_WINNT=0x0A00)
+    # GetProcessMemoryInfo 需要 psapi（容量规划的内存峰值实测）。
+    target_link_libraries(game-capacity-probe PRIVATE psapi)
 endif()
 apply_project_warnings(game-capacity-probe)
 apply_sanitizers(game-capacity-probe)

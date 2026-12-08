@@ -24,6 +24,14 @@ long long argumentValue(int argc, char** argv, const std::string& name, long lon
     return fallback;
 }
 
+std::string stringArgument(int argc, char** argv, const std::string& name,
+                           const std::string& fallback) {
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (name == argv[i]) return argv[i + 1];
+    }
+    return fallback;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -36,6 +44,25 @@ int main(int argc, char** argv) {
         argumentValue(argc, argv, "--ticks", static_cast<long long>(config.ticks_per_second)));
     config.moves_per_second = static_cast<std::size_t>(
         argumentValue(argc, argv, "--moves", static_cast<long long>(config.moves_per_second)));
+    config.database_path =
+        stringArgument(argc, argv, "--db", config.database_path);
+
+    // 恢复演练模式：只产生带玩家数据的真实存档，不跑容量门禁判定。
+    // 用少量玩家/短时长即可；退出码 0 表示存档已生成。
+    if (stringArgument(argc, argv, "--seed-only", "") == "1") {
+        config.duration = std::chrono::seconds(2);
+        config.virtual_players = static_cast<std::size_t>(
+            argumentValue(argc, argv, "--players", static_cast<long long>(config.virtual_players)));
+        config.moves_per_second = 0;
+        const auto seeded = game::tools::run_capacity_probe(config);
+        if (!seeded.error.empty()) {
+            std::fprintf(stderr, "[seed] %s\n", seeded.error.c_str());
+            return 1;
+        }
+        std::printf("SEED_OK db=%s players=%zu\n", config.database_path.c_str(),
+                    seeded.logged_in);
+        return seeded.logged_in > 0 ? 0 : 1;
+    }
 
     const auto result = game::tools::run_capacity_probe(config);
 
@@ -53,6 +80,12 @@ int main(int argc, char** argv) {
     std::printf("  \"tick_p99_ms\": %.3f,\n", result.tick_p99_ms);
     std::printf("  \"broadcast_p99_ms\": %.3f,\n", result.broadcast_p99_ms);
     std::printf("  \"move_rtt_p99_ms\": %.3f,\n", result.move_rtt_p99_ms);
+    std::printf("  \"bytes_sent\": %llu,\n",
+                static_cast<unsigned long long>(result.bytes_sent));
+    std::printf("  \"bytes_received\": %llu,\n",
+                static_cast<unsigned long long>(result.bytes_received));
+    std::printf("  \"peak_rss_mb\": %.1f,\n", result.peak_rss_mb);
+    std::printf("  \"cpu_core_seconds\": %.2f,\n", result.cpu_core_seconds);
     std::printf("  \"tick_within_budget\": %s,\n",
                 result.tick_within_budget ? "true" : "false");
     std::printf("  \"broadcast_within_budget\": %s,\n",

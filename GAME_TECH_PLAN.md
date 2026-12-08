@@ -198,7 +198,7 @@ docs/adr/                   架构决策记录
 6. ✅ **服务端**：组合根、逻辑帧、AOI、SQLite 仓储、审计、可观测性、五条主链路。
 7. ✅ **客户端**：完整 SDL2 客户端（渲染/输入/音频/UI/网络重连），与服务端契约测试打通。
 8. ✅ **容量与安全**：500 人同屏容量测试、混沌测试、速率限制与输入校验验证。
-9. ⬜ **运维交付**：Docker 镜像、部署/回滚脚本、备份恢复演练、运维手册与 ADR。
+9. ✅ **运维交付**：Docker 镜像、部署/回滚脚本、备份恢复演练、运维手册与 ADR。
 
 ### 8.1 第 2 步交付明细（环境验证）
 
@@ -317,6 +317,25 @@ docs/adr/                   架构决策记录
 广播 P99 = 10ms，移动 RTT P99 = 65.53ms；tick 样本 141612 个，超过 16.6ms 的 10 个
 （0.007%），P99 按直方图桶统计达标。原始报告见 `build/capacity-1800.log`。
 ctest 门禁 `capacity_500_players` 跑 15 秒冒烟，完整 30 分钟验收用容量门禁脚本。
+
+### 9.1 第 9 步交付明细（运维交付）
+
+| 交付物 | 位置 | 说明 |
+|--------|------|------|
+| 生产镜像 | `docker/Dockerfile` + `.dockerignore` | 多阶段构建、非 root（uid 10001）、配置外部化、SIGTERM 优雅停机、健康检查 |
+| 配置外部化 | `game_server_main.cpp` | 命令行 > `APP_*` 环境变量 > 配置文件 > 默认值；`GameServer::run(predicate)` 让信号处理器只置标志 |
+| 运维工具 | `game-ops-tool` | backup / restore / migrate / inspect；备份与恢复均走 SQLite 在线备份 API，坏备份拒绝恢复 |
+| 部署与回滚 | `tools/deploy.sh`、`rollback.sh`、`release_common.sh` | 版本目录 + current 指针；部署前备份、失败自动回滚、旧版本不删 |
+| schema 迁移 | `tools/schema_migrate.sh` | 幂等迁移 + 历史日志；版本回退靠备份恢复（备份即回滚） |
+| 门禁脚本 | `tools/deployment_gate.sh`、`backup_restore_drill.sh` | 部署回滚全流程 + 真实存档恢复演练，均可 CI 执行 |
+| 运维测试 | `tests/test_game_ops.cpp` | 落盘→误删→恢复→逐字段校验、CLI 四命令、坏备份拒恢复 |
+| 文档 | `docs/OPERATIONS.md`、`TROUBLESHOOTING.md`、`CAPACITY.md`、`docs/adr/0005` | 运维手册、故障排查、容量规划（含实测数据）、部署运维 ADR |
+
+验证：21/21 ctest 全绿（含 `unit_game_ops`）；`deployment_gate.sh` 与 `backup_restore_drill.sh`
+真实执行通过；架构/数值/静态门禁全绿。资源实测（30 秒采样）：500 人同屏峰值内存约 26MB、
+CPU 约 1.3 核、入站约 1.3 MB/s；完整 30 分钟延迟数据见 8.4 与 `docs/CAPACITY.md`。
+本机无 Docker CLI，镜像未在本机实际构建——Dockerfile 的正确性由配置/依赖/README 交叉核对，
+需在带 Docker 的 CI 环境完成镜像构建验证（见 TROUBLESHOOTING 现象 8）。
 
 服务端关键约束：
 

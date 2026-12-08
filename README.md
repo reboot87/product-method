@@ -204,6 +204,18 @@ bash tools/capacity_gate.sh --duration 1800        # 完整 30 分钟验收
 混沌与安全测试（`ctest` 中的 `unit_game_chaos` / `unit_game_security`）覆盖 30% 丢包、
 高延迟、服务端重启存档不丢、客户端强杀无状态泄漏、token 会话接管、心跳超时与越界断线审计。
 
+**运维交付**（第 9 步）：
+
+```bash
+bash tools/deployment_gate.sh          # 部署→升级→回滚→失败保护全流程门禁
+bash tools/backup_restore_drill.sh     # 真实存档备份/恢复演练
+bash tools/schema_migrate.sh --db <存档> --expect 1
+docker build -f docker/Dockerfile -t game-server:latest .   # 需 Docker 环境
+```
+
+运维手册 `docs/OPERATIONS.md`、故障排查 `docs/TROUBLESHOOTING.md`、容量规划
+`docs/CAPACITY.md`（含 500 人实测数据）与 ADR `docs/adr/0005`。
+
 CI/无显示器环境可跑真实客户端进程自测（连接真实服务端完成握手→登录→移动）：
 
 ```bash

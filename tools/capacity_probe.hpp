@@ -28,6 +28,9 @@ struct CapacityConfig {
     std::chrono::seconds duration{30};      // 稳态压测时长
     std::uint32_t ticks_per_second{120};
     std::size_t moves_per_second{1};        // 每虚拟玩家每秒发起的移动次数
+    // 存档路径。默认 ":memory:"（容量门禁用内存库，避免 DB IO 干扰指标）；
+    // 恢复演练时可指定真实文件库，用来产生带玩家数据的存档。
+    std::string database_path{":memory:"};
 };
 
 struct CapacityResult {
@@ -47,6 +50,11 @@ struct CapacityResult {
     // 验收判定：tick P99 < 16.6ms、广播 P99 < 50ms、零崩溃。
     bool tick_within_budget{false};
     bool broadcast_within_budget{false};
+    // 容量规划实测资源数据（不是估算，来自 send/recv 返回值与 OS 进程计数）。
+    std::uint64_t bytes_sent{0};        // 探针进程发出的字节数
+    std::uint64_t bytes_received{0};    // 探针进程收到的字节数
+    double peak_rss_mb{0.0};            // 进程峰值常驻内存（MB）
+    double cpu_core_seconds{0.0};       // 进程消耗的 CPU 核·秒
 };
 
 // 在进程内启动真实 GameServer，用 virtual_players 个复用连接压测 duration 时长。
