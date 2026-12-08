@@ -18,10 +18,13 @@
 
 | 代码键 | 环境变量 | 命令行 | 默认 |
 |---|---|---|---|
-| `server.game_listen_endpoint` | `APP_GAME_LISTEN_ENDPOINT` | `--listen` | `tcp://127.0.0.1:0` |
-| `server.game_config_directory` | `APP_GAME_CONFIG_DIRECTORY` | `--config` | `config/game` |
-| `server.game_database_path` | `APP_GAME_DATABASE_PATH` | `--db` | `:memory:` |
-| `server.game_ops_endpoint` | `APP_GAME_OPS_ENDPOINT` | `--ops` | 空（不启动） |
+| `server.game_listen_endpoint` | `APP_SERVER_GAME_LISTEN_ENDPOINT` | `--listen` | `tcp://127.0.0.1:0` |
+| `server.game_config_directory` | `APP_SERVER_GAME_CONFIG_DIRECTORY` | `--config` | `config/game` |
+| `server.game_database_path` | `APP_SERVER_GAME_DATABASE_PATH` | `--db` | `:memory:` |
+| `server.game_ops_endpoint` | `APP_SERVER_GAME_OPS_ENDPOINT` | `--ops` | 空（不启动） |
+
+映射规则固定为「配置键中的 `.` 转 `_` 并全大写，再加 `APP_` 前缀」；
+写成 `APP_GAME_*` 不会被识别，服务会静默退回代码默认值（这是容器冒烟测试踩过的坑）。
 
 运维端点：`/healthz`（存活）、`/readyz`（就绪，停机时先置 false）、`/metrics`（Prometheus）。
 敏感信息不进镜像：镜像内不含绑定地址与存档路径，全部由环境变量注入。
@@ -108,6 +111,59 @@ bash tools/backup_restore_drill.sh
   CI 用 `capacity_500_players`（15 秒冒烟）。
 - 实测数据与扩展建议见 `docs/CAPACITY.md`。
 
-## 8. 故障速查
+## 8. 容器镜像（本机实测）
+
+### 8.1 本机 Docker 环境（F 盘）
+
+C 盘空间紧张时，安装目录与数据根目录都可外置：
+
+```powershell
+Docker Desktop Installer.exe install --accept-license --backend=wsl-2 `
+  --installation-dir=F:\Docker\app `
+  --wsl-default-data-root=F:\Docker\wsl `
+  --hyper-v-default-data-root=F:\Docker\hyper-v `
+  --windows-containers-default-data-root=F:\Docker\windows-containers
+```
+
+实测落盘：`F:\Docker\app`（程序）、`F:\Docker\wsl\disk\docker_data.vhdx`（镜像/容器数据）、
+`F:\Docker\installer`（安装包与构建日志）。CLI 位于 `F:\Docker\app\resources\bin`，
+安装程序已写入机器级 PATH；新开终端即可用 `docker`。
+
+### 8.2 构建
+
+```bash
+# 仓库根目录执行；.dockerignore 必须在仓库根，不是 docker/ 目录内
+docker build -f docker/Dockerfile -t product-method/game-server:latest \
+  --build-arg HTTP_PROXY=<代理> --build-arg HTTPS_PROXY=<代理> .
+```
+
+若 Docker Hub 不可达，先从可达镜像源预拉并打本地标签：
+
+```bash
+docker pull <镜像源>/library/gcc:12-bookworm
+docker tag  <镜像源>/library/gcc:12-bookworm gcc:12-bookworm
+docker pull <镜像源>/library/debian:bookworm-slim
+docker tag  <镜像源>/library/debian:bookworm-slim debian:bookworm-slim
+```
+
+### 8.3 运行与验证（2026-12-09 实测）
+
+```bash
+docker run -d --name pm-game-server \
+  -p 19090:19090 -p 29090:9090 \
+  --mount type=volume,src=pm-game-data,dst=/app/data \
+  product-method/game-server:latest
+```
+
+- 镜像：`dec79eebd060`，141 MB，构建退出码 0。
+- 容器：状态 `healthy`；`/healthz`、`/readyz` 均 200，`/metrics` 正常输出。
+- 启动日志确认环境变量生效：监听 `tcp://0.0.0.0:19090`、配置 `/app/config/game`、
+  存档 `/app/data/game.db`、运维 `tcp://0.0.0.0:9090`。
+- `game-ops-tool inspect`：schema_version=1，players=0，完整性通过；
+  数据卷内 `game.db` 属主为 uid 10001（非 root 可写）。
+- `docker stop -t 20`：1.03 秒完成 SIGTERM 优雅停机，退出码 0，日志出现「游戏服务端已停止」。
+- 宿主端口 29090 对应容器 9090：Windows 保留端口范围占用了 9090。
+
+## 9. 故障速查
 
 见 `docs/TROUBLESHOOTING.md`。

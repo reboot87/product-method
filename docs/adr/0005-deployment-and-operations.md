@@ -13,7 +13,8 @@ Dockerfile 与仓储层的 `backup_to` API，缺命令行与演练链路。
 ## 决策
 
 ### 1. 镜像与配置
-- 多阶段构建：`gcc:13-bookworm` 编译，`debian:bookworm-slim` 运行。
+- 多阶段构建：`gcc:12-bookworm` 编译，`debian:bookworm-slim` 运行；
+  两代必须匹配，否则运行期缺 `GLIBCXX_3.4.32`。
 - 运行镜像只含 `game-server` + `game-ops-tool` + 配置表，不含 SDL 与客户端。
 - 非 root（uid/gid 10001），存档走 `/app/data` 挂载卷。
 - 配置优先级：命令行 > `APP_*` 环境变量 > 配置文件 > 默认值；
@@ -59,3 +60,7 @@ signal handler 只置 `volatile sig_atomic_t` 标志；`GameServer::run(predicat
 - `tools/deployment_gate.sh`：部署→升级→回滚→失败保护全流程，真实执行通过。
 - `tools/backup_restore_drill.sh`：真实 12 人存档演练通过。
 - 容量资源实测见 `docs/CAPACITY.md`。
+- 2026-12-09：本机 Docker 实际构建并运行镜像通过（141 MB，`/healthz`、`/readyz`
+  200，`/metrics` 正常，`game-ops-tool inspect` 通过，SIGTERM 1.03 秒退出码 0）。
+  构建过程中修复三处真实缺陷：`.dockerignore` 位置、gcc/glibcxx 代际不匹配、
+  `APP_*` 环境变量映射（含下划线的键需显式注册）。

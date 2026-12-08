@@ -6,9 +6,11 @@
 //
 // 配置优先级（高到低）：命令行 > APP_* 环境变量 > 配置文件 > 代码默认值。
 // 这样 Docker 镜像内不含环境特定配置，运维通过环境变量注入即可。
-// 环境变量映射：APP_GAME_LISTEN_ENDPOINT / APP_GAME_CONFIG_DIRECTORY /
-//              APP_GAME_DATABASE_PATH / APP_GAME_OPS_ENDPOINT /
-//              APP_GAME_TICKS_PER_SECOND / APP_GAME_MAX_CONNECTIONS。
+// 环境变量映射（配置键点号转下划线并全大写）：
+//   server.game_listen_endpoint   -> APP_SERVER_GAME_LISTEN_ENDPOINT
+//   server.game_config_directory  -> APP_SERVER_GAME_CONFIG_DIRECTORY
+//   server.game_database_path     -> APP_SERVER_GAME_DATABASE_PATH
+//   server.game_ops_endpoint      -> APP_SERVER_GAME_OPS_ENDPOINT
 
 #include <cstdio>
 #include <cstdlib>
@@ -52,7 +54,15 @@ int main(int argc, char** argv) {
         argumentValue(argc, argv, "--config-file", "config/app.conf");
     fw::Config config;
     config.load_file(config_file);
-    config.load_environment();
+    // 这些键不在 config/app.conf 中，且键名自身含下划线，必须显式注册，
+    // 否则 APP_ 反推会把下划线误当成点号（server.game_listen_endpoint 变成
+    // server.game.listen.endpoint），环境变量被静默忽略。
+    config.load_environment({
+        "server.game_listen_endpoint",
+        "server.game_config_directory",
+        "server.game_database_path",
+        "server.game_ops_endpoint",
+    });
 
     game::apps::ServerConfig server_config;
     server_config.listen_endpoint =

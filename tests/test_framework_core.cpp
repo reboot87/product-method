@@ -1,7 +1,11 @@
 #include "test_framework.hpp"
 
 #include <stdexcept>
+#include <string>
 
+#include <cstdlib>
+
+#include "framework/core/config.hpp"
 #include "framework/core/result.hpp"
 #include "framework/net/envelope.hpp"
 #include "framework/serial/json.hpp"
@@ -67,4 +71,36 @@ TEST(result_void_and_value) {
 
     fw::Result<void> ok;
     ASSERT_TRUE(ok.ok());
+}
+
+namespace {
+void setTestEnv(const char* name, const char* value) {
+#ifdef _WIN32
+    // Windows CRT 缓存环境块，SetEnvironmentVariableA 不会反映到 std::getenv。
+    if (value == nullptr) {
+        _putenv_s(name, "");
+    } else {
+        _putenv_s(name, value);
+    }
+#else
+    if (value == nullptr) {
+        unsetenv(name);
+    } else {
+        setenv(name, value, 1);
+    }
+#endif
+}
+} // namespace
+
+TEST(config_env_reads_explicit_keys_containing_underscores) {
+    // 回归：APP_ 反推默认把 '_' 当 '.'，键名自带下划线时必须显式注册。
+    const char* name = "APP_SERVER_GAME_LISTEN_ENDPOINT";
+    setTestEnv(name, "tcp://0.0.0.0:19090");
+
+    fw::Config config;
+    config.load_environment({"server.game_listen_endpoint"});
+    ASSERT_EQ(config.get("server.game_listen_endpoint"),
+              std::string("tcp://0.0.0.0:19090"));
+
+    setTestEnv(name, nullptr);
 }

@@ -4,8 +4,8 @@
 #   docker build -f docker/Dockerfile -t product-method/game-server:latest .
 # 运行：
 #   docker run --rm -p 19090:19090 -p 9090:9090 \
-#     -e APP_GAME_LISTEN_ENDPOINT=tcp://0.0.0.0:19090 \
-#     -e APP_GAME_OPS_ENDPOINT=tcp://0.0.0.0:9090 \
+#     -e APP_SERVER_GAME_LISTEN_ENDPOINT=tcp://0.0.0.0:19090 \
+#     -e APP_SERVER_GAME_OPS_ENDPOINT=tcp://0.0.0.0:9090 \
 #     -v game-data:/app/data \
 #     product-method/game-server:latest
 #
@@ -13,7 +13,9 @@
 # 客户端不在服务端镜像内。SDL dev 包仅在构建阶段需要（configure 会检查依赖）。
 
 # ---------------- 构建阶段 ----------------
-FROM gcc:13-bookworm AS builder
+# 构建器与 debian:bookworm-slim 运行库同代（GCC 12 / GLIBCXX 3.4.30）。
+# 用 gcc:13 会链接到 GLIBCXX_3.4.32，bookworm-slim 上运行期报版本缺失。
+FROM gcc:12-bookworm AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         cmake ninja-build \
@@ -50,10 +52,11 @@ RUN mkdir -p /app/data && chown -R game:game /app
 USER 10001:10001
 
 # 外部化配置：镜像内不含绑定地址与存档路径，全部由环境变量注入。
-ENV APP_GAME_CONFIG_DIRECTORY=/app/config/game \
-    APP_GAME_DATABASE_PATH=/app/data/game.db \
-    APP_GAME_LISTEN_ENDPOINT=tcp://0.0.0.0:19090 \
-    APP_GAME_OPS_ENDPOINT=tcp://0.0.0.0:9090
+# 映射规则：配置键 server.game_xxx -> APP_SERVER_GAME_XXX（点号转下划线、全大写）。
+ENV APP_SERVER_GAME_CONFIG_DIRECTORY=/app/config/game \
+    APP_SERVER_GAME_DATABASE_PATH=/app/data/game.db \
+    APP_SERVER_GAME_LISTEN_ENDPOINT=tcp://0.0.0.0:19090 \
+    APP_SERVER_GAME_OPS_ENDPOINT=tcp://0.0.0.0:9090
 
 EXPOSE 19090 9090
 

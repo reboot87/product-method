@@ -67,8 +67,31 @@ CI 干净环境不受影响。判别方法：看进程退出信号与是否伴�
 
 ## 现象 8：Docker 构建失败
 
-- `docker/Dockerfile` 使用 `gcc:13-bookworm` 构建、`debian:bookworm-slim` 运行。
+- `docker/Dockerfile` 使用 `gcc:12-bookworm` 构建、`debian:bookworm-slim` 运行，
+  两者必须同代：用 `gcc:13` 编出的二进制依赖 `GLIBCXX_3.4.32`，bookworm-slim
+  的 libstdc++ 只有 3.4.30，容器一启动就报版本缺失。
+- `.dockerignore` 必须放在**构建上下文根目录**（仓库根），放在 `docker/` 下不生效；
+  否则本机 `build/` 里的旧 `CMakeCache.txt` 会进镜像，cmake 报
+  "current CMakeCache.txt directory ... is different"。
 - configure 阶段会检查 SDL 依赖（项目约定缺依赖即失败），所以构建阶段需要装
   `libsdl2-dev libsdl2-ttf-dev libsdl2-mixer-dev`；运行镜像不含 SDL（只跑服务端）。
 - 先 `bash tools/verify_vendor.sh && bash tools/prepare_vendor.sh` 确保 vendor 就绪。
 - 非 root 运行（uid 10001），存档挂 `/app/data` 卷，确保卷对 10001 可写。
+
+## 现象 9：容器起来了但配置全是默认值
+
+镜像内 `APP_*` 变量名按「配置键的 `.` 转 `_` 并全大写」生成。键名自带下划线时
+（如 `server.game_listen_endpoint`），反推会把 `_` 也当 `.`，环境变量被静默忽略。
+服务端已在 `game_server_main.cpp` 显式注册这四个键；新增同类键时也要一起注册。
+
+写成 `APP_GAME_LISTEN_ENDPOINT` 不会生效，必须是 `APP_SERVER_GAME_LISTEN_ENDPOINT`。
+
+## 现象 10：本机 Docker 相关环境坑
+
+- 同时存在 `HTTP_PROXY`/`http_proxy` 这类大小写重复变量时，Docker Desktop 后端
+  会退出（日志：`backend exited before becoming ready: exit status 5`）。
+  启动前用 `env -u http_proxy -u https_proxy <Docker Desktop.exe>` 清理小写副本。
+- Windows 保留端口范围（如 8977-9276）不能做容器宿主端口；用
+  `netsh interface ipv4 show excludedportrange protocol=tcp` 查看，避开即可。
+- Docker Hub 直连不通时，可从可达镜像源预拉基础镜像再 `docker tag` 成
+  `gcc:12-bookworm` / `debian:bookworm-slim`；apt 阶段用 `--build-arg` 传代理。

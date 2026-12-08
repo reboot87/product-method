@@ -79,12 +79,19 @@ void for_each_env(const std::function<void(std::string_view)>& visit) {
 
 } // namespace
 
-void Config::load_environment() {
+void Config::load_environment() { load_environment({}); }
+
+void Config::load_environment(std::initializer_list<std::string_view> explicit_keys) {
+    auto apply = [this](std::string_view key) {
+        const auto name = env_key(key);
+        if (const char* v = std::getenv(name.c_str())) values_[std::string(key)] = v;
+    };
+
     for (const auto& [key, value] : values_) {
         (void)value;
-        const auto name = env_key(key);
-        if (const char* v = std::getenv(name.c_str())) values_[key] = v;
+        apply(key);
     }
+    for (const auto key : explicit_keys) apply(key);
 
     // 仅遍历已有键会让配置文件中不存在、但通过 APP_* 提供的键被静默忽略。
     for_each_env([this](std::string_view item) {
