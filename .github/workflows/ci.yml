@@ -181,3 +181,54 @@ jobs:
 
       - name: Run stability gate
         run: bash tools/stability_gate.sh --duration 30 --requests 5000
+
+  # 镜像门禁：与本机验证使用同一条构建命令（见 docs/TROUBLESHOOTING.md 现象 8）。
+  # 只构建 + 冒烟，不推送 registry；Dockerfile 或配置映射回归必须在这里被拦住。
+  docker-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # 构建上下文根目录的 .dockerignore 排除 build/ 与解包产物；
+      # vendor 归档随仓库入库，由 Dockerfile 内的 prepare_vendor.sh 校验哈希并解包。
+      - name: Build server image
+        run: docker build -f docker/Dockerfile -t product-method/game-server:ci .
+
+      - name: Smoke test container
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name pm-game-ci \
+            -p 127.0.0.1::19090 -p 127.0.0.1::9090 \
+            --mount type=volume,src=pm-game-ci-data,dst=/app/data \
+            product-method/game-server:ci
+
+          game_port=$(docker port pm-game-ci 19090/tcp | head -1 | awk -F: '{print $NF}')
+          ops_port=$(docker port pm-game-ci 9090/tcp | head -1 | awk -F: '{print $NF}')
+          echo "game_port=${game_port} ops_port=${ops_port}"
+
+          # 游戏端口必须真的在监听，不能只看容器处于 running。
+          (echo > "/dev/tcp/127.0.0.1/${game_port}") 2>/dev/null
+
+          for endpoint in healthz readyz; do
+            curl --fail --silent --show-error --retry 15 --retry-connrefused --retry-delay 2 \
+              "http://127.0.0.1:${ops_port}/${endpoint}"
+            echo
+          done
+          curl --fail --silent --show-error --retry 5 \
+            "http://127.0.0.1:${ops_port}/metrics" | grep -q '^#'
+
+          docker exec pm-game-ci /app/bin/game-ops-tool inspect --db /app/data/game.db
+
+          # SIGTERM 优雅停机必须 0 退出；非 0 说明 drain/落库路径有回归。
+          docker stop -t 20 pm-game-ci
+          test "$(docker inspect pm-game-ci --format '{{.State.ExitCode}}')" = "0"
+          docker logs pm-game-ci
+
+          docker rm -f pm-game-ci >/dev/null
+          docker volume rm pm-game-ci-data >/dev/null
+
+      - name: Dump container logs on failure
+        if: failure()
+        run: docker logs pm-game-ci 2>&1 || true

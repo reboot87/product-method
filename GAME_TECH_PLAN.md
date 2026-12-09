@@ -334,8 +334,10 @@ ctest 门禁 `capacity_500_players` 跑 15 秒冒烟，完整 30 分钟验收用
 验证：21/21 ctest 全绿（含 `unit_game_ops`）；`deployment_gate.sh` 与 `backup_restore_drill.sh`
 真实执行通过；架构/数值/静态门禁全绿。资源实测（30 秒采样）：500 人同屏峰值内存约 26MB、
 CPU 约 1.3 核、入站约 1.3 MB/s；完整 30 分钟延迟数据见 8.4 与 `docs/CAPACITY.md`。
-本机无 Docker CLI，镜像未在本机实际构建——Dockerfile 的正确性由配置/依赖/README 交叉核对，
-需在带 Docker 的 CI 环境完成镜像构建验证（见 TROUBLESHOOTING 现象 8）。
+本机已装 Docker Desktop（WSL2 后端，程序与数据全部落 F 盘），镜像
+`product-method/game-server:latest` 实际构建通过并完成容器冒烟（健康端点 / 存档工具 /
+SIGTERM 优雅停机）；CI 新增 `docker-image` job 做同类门禁，防止 Dockerfile 回归
+（见 TROUBLESHOOTING 现象 8）。CI 上的实跑结果需在推送后由 Actions 记录确认。
 
 服务端关键约束：
 
@@ -369,4 +371,26 @@ CPU 约 1.3 核、入站约 1.3 MB/s；完整 30 分钟延迟数据见 8.4 与 `
 
 ## 10. 下一步
 
-先做第 1、2 步（门禁搭建 + 依赖 vendor 化）。这两步是生产级交付的地基：门禁不到位就不写业务代码，避免后续返工。
+第 1–9 步已全部完成并通过门禁（进度见第 8 节）。当前状态：
+
+- 本机 `ctest` 21/21 全绿；CI 覆盖三平台构建 + MinGW + sanitizer + 稳定性门禁，并已增加 Docker 镜像构建与容器冒烟门禁，防止 Dockerfile 回归。
+- 500 人 / 30 分钟容量验收通过（tick P50/P99 = 1/2 ms，广播 P99 = 10 ms，失败帧 0）；实测数据、短时门禁偶发临界波动与未实测边界均如实记录在 `docs/CAPACITY.md`。
+- 镜像 `product-method/game-server:latest` 已在本机构建并实测：`/healthz`、`/readyz` 200，`/metrics` 正常，`game-ops-tool inspect` 通过，SIGTERM 优雅停机 1.03 s / 退出码 0；构建与运行踩坑记录在 `docs/TROUBLESHOOTING.md` 现象 8。
+
+剩余工作按优先级排列：
+
+1. **方案明确要求、尚未落地（优先）**
+   - 每日自动备份调度：已有 `game-ops-tool backup` 与恢复演练，但缺 cron / systemd timer 真正每日触发。
+   - 崩溃转储采集与上传：指标/日志/追踪/转储同批交付的要求尚未满足。
+   - 客户端帧率 P99 < 16.6 ms 实测：目前只有目标常量，缺帧耗时采样与门禁数据。
+   - 版本化数值热更新：不重启加载需具备回滚能力，当前无 reload 实现。
+   - 链路追踪：未接入 trace id，指标与日志尚不能按请求关联。
+2. **交付自动化增强**
+   - 镜像扫描 / SBOM / registry 推送：CI 目前只做构建与冒烟，不做发布。
+3. **验证边界（已记录，不是失败）**
+   - 容器开销、跨主机网络未实测（容量数据来自本机回环）；Linux/macOS 仅 CI 覆盖，本机未复现。
+4. **工程增强（方案未强制）**
+   - 跨网段传输加密（TLS 或隧道）、每 IP 连接数超限专项测试、客户端贴图美术。
+   - 本机环境遗留：`netsh portproxy` 绑定当前 WSL 网关 IP，重启后需重建规则；从会话启动 Docker 需清理重复的小写代理变量，桌面图标启动不受影响。
+
+运维入口与背景决策见 `docs/OPERATIONS.md`、`docs/TROUBLESHOOTING.md`、`docs/CAPACITY.md` 与 `docs/adr/`。
