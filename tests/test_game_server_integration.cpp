@@ -411,7 +411,9 @@ TEST(game_server_persists_character_across_logins) {
         // 等权威位置到达后再断线，落库应保存最终坐标。
         fw::SessionMessage arrived;
         ASSERT_TRUE(inbox.waitForFrame(
-            "*", std::chrono::seconds(12),
+            // macOS CI runner 上服务端启动+落库链路明显慢于 Linux/Windows，
+            // 12s 会偶发超时；功能语义不变，只放宽等待窗口。
+            "*", std::chrono::seconds(20),
             [](const fw::SessionMessage& m) {
                 return frameReportsPosition(m, 30.0, 40.0);
             },

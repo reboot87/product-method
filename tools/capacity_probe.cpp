@@ -21,6 +21,7 @@ using socket_t = SOCKET;
 constexpr socket_t kInvalidSocket = INVALID_SOCKET;
 #else
 #include <arpa/inet.h>
+#include <csignal>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/resource.h>
@@ -183,6 +184,11 @@ ResourceUsage sample_resource_usage() {
 
 CapacityResult run_capacity_probe(const CapacityConfig& config) {
     CapacityResult result;
+#ifndef _WIN32
+    // 500 连接下服务端会主动关闭部分连接；向已关闭的 socket send() 会触发
+    // SIGPIPE，默认动作是杀死进程（CTest 表现为 SegFault），必须显式忽略。
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     WsaInit wsa;
     if (!wsa.ok) {
         result.error = "Winsock 初始化失败";
