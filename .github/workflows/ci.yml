@@ -154,8 +154,11 @@ jobs:
       - name: Build
         run: cmake --build --preset dev
 
+      # ASan/UBSan 插桩开销会让 tick 延迟门禁失真（实测 failed_frames=0，
+      # 但 capacity_500_players 的 P99 预算不达标）。性能门禁由 build-test
+      # 的 release 构建负责，这里只跑正确性用例，避免把插桩开销误判为回归。
       - name: Test
-        run: bash tools/ctest_safe.sh --test-dir build/dev --output-on-failure -j 1
+        run: bash tools/ctest_safe.sh --test-dir build/dev --output-on-failure -j 1 -E capacity_500_players
 
   stability:
     runs-on: ubuntu-24.04

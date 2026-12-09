@@ -68,7 +68,7 @@ struct SessionInfo {
 // 线程安全：网络线程注册/注销，逻辑线程查询。
 class SessionRegistry {
 public:
-    explicit SessionRegistry(RateLimitConfig config = {}) : config_(config) {}
+    explicit SessionRegistry(const RateLimitConfig& config = {}) : config_(config) {}
 
     // 计算 token 摘要（供组合根写审计时用，不暴露明文）。
     static std::string hashToken(const std::string& token);
