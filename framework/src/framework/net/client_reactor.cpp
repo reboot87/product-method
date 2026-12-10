@@ -717,6 +717,8 @@ struct ClientReactor::Impl {
 
     void start() {
         if (running.exchange(true)) return;
+        // 在启动线程（而非 I/O 热路径）设置 SIGPIPE 忽略，避免与 close()/join 竞争。
+        ensure_sigpipe_ignored();
         auto* self = this;
         reactor_thread = fw::detail::NativeThread([self] { self->reactor_loop(); });
     }
@@ -858,7 +860,6 @@ struct ClientReactor::Impl {
     }
 
     void flush_write(const std::shared_ptr<Conn>& conn) {
-        ensure_sigpipe_ignored();
         const auto& req = conn->req;
         while (req->sent < req->wire.size()) {
             const auto n = ::send(conn->fd, req->wire.data() + req->sent,

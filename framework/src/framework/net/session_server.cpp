@@ -339,6 +339,9 @@ public:
         if (listening_.load(std::memory_order_acquire)) {
             return make_error(ErrorCode::AlreadyExists, "监听器已在运行");
         }
+        // 在启动线程设置 SIGPIPE 忽略（非 I/O 热路径）：向已断开会话 push 时
+        // send_all 依赖 SIG_IGN 才能返回 EPIPE 而不是杀进程。
+        detail::ensure_sigpipe_ignored();
         if (!parse_listen_endpoint(endpoint, &host_, &port_)) {
             return make_error(ErrorCode::InvalidArgument, endpoint_error(endpoint));
         }

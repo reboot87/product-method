@@ -59,6 +59,9 @@ public:
         if (connected_.load(std::memory_order_acquire)) {
             return make_error(ErrorCode::AlreadyExists, "会话已连接");
         }
+        // 连接线程设置 SIGPIPE 忽略（非 I/O 热路径），向断开的服务端发送时
+        // send_all 才能靠 EPIPE 走正常断线清理，而不是被信号杀死。
+        detail::ensure_sigpipe_ignored();
         auto parsed = parse_endpoint(endpoint);
         if (!parsed.ok() || parsed.value().scheme != "tcp") {
             return make_error(ErrorCode::InvalidArgument, endpoint_error(endpoint));

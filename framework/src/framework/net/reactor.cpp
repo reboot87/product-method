@@ -775,7 +775,6 @@ struct ServerReactor::Impl {
     // 尝试把 tx_pending 全部写出；写不完时挂 EPOLLOUT 交给反应器接管。
     // 全部写完即关闭（一请求一响应线路语义）。
     void try_flush(const std::shared_ptr<Conn>& conn) {
-        ensure_sigpipe_ignored();
         bool failed = false;
         bool finished = false;
         {
@@ -1018,6 +1017,8 @@ bool ServerReactor::attach_socket_listener(socket_t listen_fd, std::string* erro
 void ServerReactor::start() {
     auto& impl = *impl_;
     if (impl.running.exchange(true)) return;
+    // 在启动线程（而非 I/O 热路径）设置 SIGPIPE 忽略，避免与 close()/join 竞争。
+    ensure_sigpipe_ignored();
     auto* p = &impl;
     impl.reactor_thread = fw::detail::NativeThread([p] { p->reactor_loop(); });
 }

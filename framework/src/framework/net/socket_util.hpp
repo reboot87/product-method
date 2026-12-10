@@ -404,7 +404,6 @@ template <typename ShouldAbort>
 inline bool send_all_until(socket_t fd, std::string_view data,
                            SteadyTime deadline, bool& timed_out,
                            ShouldAbort&& should_abort) {
-    ensure_sigpipe_ignored();
     timed_out = false;
     std::size_t sent = 0;
 
@@ -473,7 +472,6 @@ inline bool send_all_until(socket_t fd, std::string_view data,
 }
 
 inline bool send_all(socket_t fd, std::string_view data) noexcept {
-    ensure_sigpipe_ignored();
     std::size_t sent = 0;
     while (sent < data.size()) {
 #ifdef _WIN32
