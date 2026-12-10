@@ -113,7 +113,8 @@ TEST(ignore_sigpipe_is_idempotent) {
     fw::ignore_sigpipe();
 #ifndef _WIN32
     // 验证信号确实处于忽略状态；若被改回 SIG_DFL，向断开 socket 写会杀进程。
-    void* previous = reinterpret_cast<void*>(std::signal(SIGPIPE, SIG_IGN));
-    ASSERT_TRUE(previous == SIG_IGN || previous == reinterpret_cast<void*>(SIG_IGN));
+    // 用函数指针原类型比较，避免 void* 与函数指针比较触发 -Wpedantic。
+    const auto previous = std::signal(SIGPIPE, SIG_IGN);
+    ASSERT_TRUE(previous == SIG_IGN);
 #endif
 }
