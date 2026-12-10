@@ -409,15 +409,21 @@ TEST(game_server_persists_character_across_logins) {
         ASSERT_TRUE(exchange(client, &inbox, "move.request", move, "move.update", &moveReply));
 
         // 等权威位置到达后再断线，落库应保存最终坐标。
+        // macOS CI runner 上服务端启动+落库链路明显慢于 Linux/Windows，
+        // 12s 会偶发超时；功能语义不变，只放宽等待窗口。
         fw::SessionMessage arrived;
-        ASSERT_TRUE(inbox.waitForFrame(
-            // macOS CI runner 上服务端启动+落库链路明显慢于 Linux/Windows，
-            // 12s 会偶发超时；功能语义不变，只放宽等待窗口。
-            "*", std::chrono::seconds(20),
-            [](const fw::SessionMessage& m) {
-                return frameReportsPosition(m, 30.0, 40.0);
-            },
-            &arrived));
+        if (!inbox.waitForFrame(
+                "*", std::chrono::seconds(20),
+                [](const fw::SessionMessage& m) {
+                    return frameReportsPosition(m, 30.0, 40.0);
+                },
+                &arrived)) {
+            // 诊断：打印同步回包位置与实际帧数，定位慢 runner 上的广播时序问题。
+            std::printf("[persist-diag] move.update ack: %s; frames_in_inbox=%zu\n",
+                        moveReply.data.dump().c_str(), inbox.count());
+            std::fflush(stdout);
+            ASSERT_TRUE(false);
+        }
 
         client->close();
     }
