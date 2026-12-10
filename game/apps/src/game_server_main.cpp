@@ -18,6 +18,7 @@
 #include <string>
 
 #include "framework/core/config.hpp"
+#include "framework/core/signals.hpp"
 #include "game/apps/game_server.hpp"
 
 namespace {
@@ -48,11 +49,9 @@ std::string choose(const std::string& cli_value, const fw::Config& config,
 } // namespace
 
 int main(int argc, char** argv) {
-#ifndef _WIN32
     // 客户端异常断开后 send() 会触发 SIGPIPE；默认动作是杀死服务端进程。
-    // 网络服务必须忽略该信号，靠 send() 返回错误来走正常的断线清理路径。
-    std::signal(SIGPIPE, SIG_IGN);
-#endif
+    // 忽略该信号，靠 send() 返回错误来走正常的断线清理路径。
+    fw::ignore_sigpipe();
     // 外部化配置：默认读 config/app.conf，可通过 --config-file 覆盖。
     // 环境变量优先于文件内容（APP_ 前缀，framework::Config 提供）。
     const std::string config_file =

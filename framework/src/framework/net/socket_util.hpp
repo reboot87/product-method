@@ -1,6 +1,8 @@
 #pragma once
 
 // 内部实现细节：跨平台 socket 工具。不对外暴露。
+#include "framework/core/signals.hpp"
+
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -26,6 +28,25 @@ constexpr socket_t kInvalidSocket = -1;
 #include <string_view>
 
 namespace fw::detail {
+
+// 库级 SIGPIPE 防护：这两个函数只依赖 framework/core，不引入网络层其他依赖。
+// 调用方即便忘记在入口 ignore_sigpipe()：
+//   * Linux：send() 带 MSG_NOSIGNAL，单次写不会发 SIGPIPE；
+//   * macOS/BSD：无 MSG_NOSIGNAL，靠 ensure_sigpipe_ignored() 的进程级 SIG_IGN 兜底。
+// Windows 无此信号，全部为空操作。
+inline void ensure_sigpipe_ignored() noexcept {
+#ifndef _WIN32
+    fw::ignore_sigpipe();
+#endif
+}
+
+inline int sigpipe_safe_send_flags() noexcept {
+#if defined(__linux__) && defined(MSG_NOSIGNAL)
+    return MSG_NOSIGNAL;
+#else
+    return 0;
+#endif
+}
 
 inline void close_socket(socket_t fd) noexcept {
 #ifdef _WIN32
@@ -383,6 +404,7 @@ template <typename ShouldAbort>
 inline bool send_all_until(socket_t fd, std::string_view data,
                            SteadyTime deadline, bool& timed_out,
                            ShouldAbort&& should_abort) {
+    ensure_sigpipe_ignored();
     timed_out = false;
     std::size_t sent = 0;
 
@@ -437,7 +459,8 @@ inline bool send_all_until(socket_t fd, std::string_view data,
         if (pfd.revents & (POLLERR | POLLNVAL)) return false;
         if (!(pfd.revents & POLLOUT)) continue;
 
-        const auto n = send(fd, data.data() + sent, data.size() - sent, 0);
+        const auto n = send(fd, data.data() + sent, data.size() - sent,
+                            sigpipe_safe_send_flags());
         if (n > 0) {
             sent += static_cast<std::size_t>(n);
             continue;
@@ -450,13 +473,15 @@ inline bool send_all_until(socket_t fd, std::string_view data,
 }
 
 inline bool send_all(socket_t fd, std::string_view data) noexcept {
+    ensure_sigpipe_ignored();
     std::size_t sent = 0;
     while (sent < data.size()) {
 #ifdef _WIN32
         const int n = send(fd, data.data() + sent,
                            static_cast<int>(data.size() - sent), 0);
 #else
-        const auto n = send(fd, data.data() + sent, data.size() - sent, 0);
+        const auto n = send(fd, data.data() + sent, data.size() - sent,
+                            sigpipe_safe_send_flags());
 #endif
         if (n <= 0) return false;
         sent += static_cast<std::size_t>(n);

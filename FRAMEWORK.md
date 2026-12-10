@@ -304,7 +304,7 @@ stdio 是**常驻单通道**：同一时刻只允许一个在途请求（`send` 
 
 **崩溃检测 = 通道错误**：子进程崩溃 → 父端写得到 `EPIPE`/`ERROR_BROKEN_PIPE` → `NetworkError`（消息注明"子进程通道已断开"）。重启策略（重新 spawn）由业务层决定，框架不自动重试——与 4.6 的幂等原则一致：崩溃前已送达的请求结果未知。
 
-**POSIX 专项**：必须 `SIGPIPE = SIG_IGN`（框架已处理），否则"子进程已死 + 父端写"会直接杀死父进程而不是返回错误。`fork+exec` 还需两条硬约束：① exec 状态用 `FD_CLOEXEC` 管道回传（读到 errno = 启动失败，EOF = 成功），否则命令不存在时 `spawn` 会误报成功；② `waitpid` 成功回收后必须清空 `pid_`，否则析构时二次 wait 失败会误入 `terminate() → wait_for(-1)` 无限等待，进程无法退出（Windows 的 `WaitForSingleObject` 对已结束句柄仍返回信号，不会暴露此问题）。
+**POSIX 专项**：必须 `SIGPIPE = SIG_IGN`（框架已处理），否则"子进程已死 + 父端写"会直接杀死父进程而不是返回错误。统一入口是 `framework/core/signals.hpp` 的 `fw::ignore_sigpipe()`（幂等，Windows 空操作）；各可执行入口在 `main` 开头调用一次，框架内部的 RPC 子进程、原生 reactor 写路径、socket 工具与 stdio pipe 写也会自行兜底。库级另用 `MSG_NOSIGNAL` 做单次 send 防护（仅 Linux 支持；macOS/BSD 无此标志，靠进程级 SIG_IGN）。`fork+exec` 还需两条硬约束：① exec 状态用 `FD_CLOEXEC` 管道回传（读到 errno = 启动失败，EOF = 成功），否则命令不存在时 `spawn` 会误报成功；② `waitpid` 成功回收后必须清空 `pid_`，否则析构时二次 wait 失败会误入 `terminate() → wait_for(-1)` 无限等待，进程无法退出（Windows 的 `WaitForSingleObject` 对已结束句柄仍返回信号，不会暴露此问题）。
 
 ### 2.12 桌面 GUI 的接入边界
 

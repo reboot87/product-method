@@ -1,4 +1,5 @@
 #include "framework/core/process.hpp"
+#include "framework/core/signals.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -25,15 +26,6 @@ namespace fw {
 namespace {
 
 std::atomic<unsigned> g_spawn_counter{0};
-
-// SIGPIPE 会让"子进程已死 + 父端写"直接杀掉父进程——RPC 框架里
-// 必须转为 EPIPE 错误返回（FRAMEWORK.md 2.11）。
-void ignore_sigpipe_once() {
-#ifndef _WIN32
-    static std::once_flag flag;
-    std::call_once(flag, [] { std::signal(SIGPIPE, SIG_IGN); });
-#endif
-}
 
 } // namespace
 
@@ -68,7 +60,7 @@ void ChildProcess::terminate() {
 }
 
 Result<ProcessIpc> spawn_stdio_process(const std::string& command_line) {
-    ignore_sigpipe_once();
+    fw::ignore_sigpipe();
     const unsigned seq = g_spawn_counter.fetch_add(1);
     const auto unique = [&seq](const wchar_t* tag) {
         return L"\\\\.\\pipe\\fw-stdio-" + std::to_wstring(GetCurrentProcessId()) +
@@ -275,7 +267,7 @@ void close_pipe(int (&fds)[2]) {
 } // namespace
 
 Result<ProcessIpc> spawn_stdio_process(const std::string& command_line) {
-    ignore_sigpipe_once();
+    fw::ignore_sigpipe();
 
     int in_pipe[2] = {-1, -1};   // 父写 → 子读（stdin）
     int out_pipe[2] = {-1, -1};  // 子写 → 父读（stdout）

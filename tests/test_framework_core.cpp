@@ -4,9 +4,11 @@
 #include <string>
 
 #include <cstdlib>
+#include <csignal>
 
 #include "framework/core/config.hpp"
 #include "framework/core/result.hpp"
+#include "framework/core/signals.hpp"
 #include "framework/net/envelope.hpp"
 #include "framework/serial/json.hpp"
 
@@ -103,4 +105,15 @@ TEST(config_env_reads_explicit_keys_containing_underscores) {
               std::string("tcp://0.0.0.0:19090"));
 
     setTestEnv(name, nullptr);
+}
+
+TEST(ignore_sigpipe_is_idempotent) {
+    // 统一工具必须幂等：多次调用（入口 + 库级兜底）不能相互破坏。
+    fw::ignore_sigpipe();
+    fw::ignore_sigpipe();
+#ifndef _WIN32
+    // 验证信号确实处于忽略状态；若被改回 SIG_DFL，向断开 socket 写会杀进程。
+    void* previous = reinterpret_cast<void*>(std::signal(SIGPIPE, SIG_IGN));
+    ASSERT_TRUE(previous == SIG_IGN || previous == reinterpret_cast<void*>(SIG_IGN));
+#endif
 }

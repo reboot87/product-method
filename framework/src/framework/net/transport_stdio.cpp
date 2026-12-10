@@ -191,6 +191,10 @@ bool poll_fd(int fd, short events, detail::SteadyTime deadline,
 
 bool posix_write_all(int fd, std::string_view data, detail::SteadyTime deadline,
                      bool& timed_out, const std::function<bool()>& should_abort) {
+    // 写 pipe 无法使用 socket 的 MSG_NOSIGNAL 标志，只能靠进程级 SIG_IGN 保证
+    // “子进程已死 + 父端写”返回 EPIPE 而不是杀掉父进程。framework/core/signals.hpp
+    // 的 ignore_sigpipe() 是这里及 process.cpp 共用的幂等入口。
+    detail::ensure_sigpipe_ignored();
     std::size_t sent = 0;
     while (sent < data.size()) {
         if (detail::expired(deadline)) {
@@ -204,7 +208,7 @@ bool posix_write_all(int fd, std::string_view data, detail::SteadyTime deadline,
         const auto n = ::write(fd, data.data() + sent, data.size() - sent);
         if (n <= 0) {
             if (n < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-            return false;  // EPIPE：子进程已死
+            return false;  // 子进程已死：SIGPIPE 已被忽略，这里收到 EPIPE 错误码
         }
         sent += static_cast<std::size_t>(n);
     }

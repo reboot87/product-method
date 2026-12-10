@@ -1,5 +1,7 @@
 #include "capacity_probe.hpp"
 
+#include "framework/core/signals.hpp"
+
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -184,11 +186,9 @@ ResourceUsage sample_resource_usage() {
 
 CapacityResult run_capacity_probe(const CapacityConfig& config) {
     CapacityResult result;
-#ifndef _WIN32
     // 500 连接下服务端会主动关闭部分连接；向已关闭的 socket send() 会触发
     // SIGPIPE，默认动作是杀死进程（CTest 表现为 SegFault），必须显式忽略。
-    std::signal(SIGPIPE, SIG_IGN);
-#endif
+    fw::ignore_sigpipe();
     WsaInit wsa;
     if (!wsa.ok) {
         result.error = "Winsock 初始化失败";

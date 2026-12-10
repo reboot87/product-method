@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <string>
 
+#include "framework/core/signals.hpp"
 #include "game_client/apps/game_client_app.hpp"
 #include "game_client/constants.hpp"
 
@@ -70,6 +71,9 @@ void usage() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // 客户端也会 send 心跳/移动请求；服务端断开时默认 SIGPIPE 会杀掉客户端。
+    fw::ignore_sigpipe();
+
     if (has_flag(argc, argv, "--help") || has_flag(argc, argv, "-h")) {
         usage();
         return 0;

@@ -775,6 +775,7 @@ struct ServerReactor::Impl {
     // 尝试把 tx_pending 全部写出；写不完时挂 EPOLLOUT 交给反应器接管。
     // 全部写完即关闭（一请求一响应线路语义）。
     void try_flush(const std::shared_ptr<Conn>& conn) {
+        ensure_sigpipe_ignored();
         bool failed = false;
         bool finished = false;
         {

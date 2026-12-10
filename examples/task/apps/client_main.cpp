@@ -7,6 +7,7 @@
 #include "framework/app/application.hpp"
 #include "framework/core/config.hpp"
 #include "framework/core/platform.hpp"
+#include "framework/core/signals.hpp"
 #include "framework/sdk/api_client.hpp"
 
 // 独立客户端：演示如何用 fw::ApiClient 在几十行内做出一个产品客户端。
@@ -102,6 +103,8 @@ private:
 };
 
 int main(int argc, char** argv) {
+    fw::ignore_sigpipe();
+
     std::string endpoint_override;
     for (int i = 0; i < argc; ++i) {
         const std::string arg = argv[i];

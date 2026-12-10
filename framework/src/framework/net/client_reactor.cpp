@@ -858,10 +858,12 @@ struct ClientReactor::Impl {
     }
 
     void flush_write(const std::shared_ptr<Conn>& conn) {
+        ensure_sigpipe_ignored();
         const auto& req = conn->req;
         while (req->sent < req->wire.size()) {
             const auto n = ::send(conn->fd, req->wire.data() + req->sent,
-                                  req->wire.size() - req->sent, 0);
+                                  req->wire.size() - req->sent,
+                                  sigpipe_safe_send_flags());
             if (n > 0) {
                 req->sent += static_cast<std::size_t>(n);
                 continue;

@@ -9,6 +9,7 @@
 #include "app/interfaces/http_controller.hpp"
 #include "app/shared/config.hpp"
 #include "app/shared/log.hpp"
+#include "framework/core/signals.hpp"
 #include "framework/net/transport.hpp"
 
 namespace {
@@ -37,6 +38,9 @@ std::vector<std::string> split_list(std::string_view text) {
 // 传输方式完全由配置决定，业务代码（controller / 用例 / 领域）不感知。
 int main() {
     using namespace app;
+
+    // 原生 TCP 后端向已断开的客户端写响应会触发 SIGPIPE，默认动作是杀进程。
+    fw::ignore_sigpipe();
 
     shared::Config config;
     config.load_file("config/app.conf");
