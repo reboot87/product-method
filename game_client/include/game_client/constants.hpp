@@ -178,6 +178,11 @@ inline constexpr double kArrivalEpsilon = 0.5;
 // 阈值内不干预，避免每帧把目标拉回导致角色原地踏步。
 inline constexpr double kReconcileErrorThreshold = 12.0;
 inline constexpr std::int64_t kFloatingTextLifetimeMs = 900;
+// 国战结算面板动画时间轴（毫秒）：弹出回弹 -> 停留 -> 淡出。
+inline constexpr double kWarResultPopInMs = 520.0;
+inline constexpr double kWarResultHoldMs = 3200.0;
+inline constexpr double kWarResultFadeOutMs = 700.0;
+inline constexpr double kWarResultEntryStaggerMs = 130.0;
 inline constexpr std::int64_t kChatHistoryLimit = 40;
 inline constexpr std::int64_t kEventLogLimit = 20;
 inline constexpr std::size_t kVisibleEntityHardLimit = 500;

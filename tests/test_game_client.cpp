@@ -255,6 +255,20 @@ TEST(client_world_aggregates_ui_messages) {
     ASSERT_TRUE(!world.ui().event_log.empty());
 }
 
+TEST(client_world_consumes_war_result) {
+    WorldState world;
+    Json result = object();
+    result["winner"] = Json(std::string("wei"));
+    result["duration_ms"] = Json(3500.0);
+    result["personal_contribution"] = Json(12.0);
+    world.apply_message(fw::SessionMessage{"war.result", 0, result});
+
+    ASSERT_TRUE(world.ui().war_result.received);
+    ASSERT_EQ(world.ui().war_result.winner, std::string("wei"));
+    ASSERT_EQ(world.ui().war_result.duration_ms, 3500u);
+    ASSERT_EQ(world.ui().war_result.personal_contribution, 12);
+}
+
 TEST(client_input_maps_keyboard_mouse_and_hotkeys) {
     InputState input;
     Camera camera;

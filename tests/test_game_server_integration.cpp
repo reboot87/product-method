@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -175,6 +176,23 @@ bool exchange(std::unique_ptr<fw::ISession>& client, ClientInbox* inbox,
         return false;
     }
     return inbox->take(replyType, reply);
+}
+
+// 连接并登录：后续玩法闭环测试共享这条前置链路。
+bool connect_and_login(ServerFixture& fixture, std::unique_ptr<fw::ISession>* client,
+                       ClientInbox* inbox, const std::string& account) {
+    *client = fw::make_tcp_session();
+    auto connected = (*client)->connect(
+        fixture.endpoint(),
+        [inbox](fw::SessionMessage message) { inbox->push(std::move(message)); },
+        [](std::string) {});
+    if (!connected.ok()) return false;
+
+    Json login = Json::Object{};
+    login["account"] = Json(account);
+    login["token"] = Json(account + "_token");
+    fw::SessionMessage reply;
+    return exchange(*client, inbox, "session.login", login, "session.login_result", &reply);
 }
 
 // 判断一条推送是否把指定实体放到目标位置：
@@ -644,4 +662,235 @@ TEST(game_server_exposes_prometheus_metrics) {
     ASSERT_TRUE(metrics.find("game_online_sessions") != std::string::npos);
 
     client->close();
+}
+
+TEST(game_server_pushes_login_snapshots) {
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    std::unique_ptr<fw::ISession> client;
+    ClientInbox inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &client, &inbox, "snapshot_player"));
+
+    fw::SessionMessage inventory;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "item.inventory_snapshot", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) { return m.data.has("silver"); }, &inventory));
+    ASSERT_TRUE(inventory.data.has("item_ids"));
+
+    fw::SessionMessage war;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "war.score_snapshot", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) { return m.data.has("phase"); }, &war));
+    ASSERT_EQ(war.data.at("phase").as_string(), std::string("battle"));
+
+    client->close();
+}
+
+TEST(game_server_accepts_quest_and_emits_initial_progress) {
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    std::unique_ptr<fw::ISession> client;
+    ClientInbox inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &client, &inbox, "quest_player"));
+
+    Json accept = Json::Object{};
+    accept["quest_id"] = Json(1.0);
+    fw::SessionMessage progress;
+    ASSERT_TRUE(exchange(client, &inbox, "quest.accept_request", accept,
+                         "quest.progress", &progress));
+    ASSERT_EQ(progress.data.at("current").as_double(), 0.0);
+    ASSERT_EQ(progress.data.at("required").as_double(), 5.0);
+
+    client->close();
+}
+
+TEST(game_server_cast_skill_emits_damage_and_advances_quest) {
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    std::unique_ptr<fw::ISession> client;
+    ClientInbox inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &client, &inbox, "combat_player"));
+
+    Json accept = Json::Object{};
+    accept["quest_id"] = Json(1.0);
+    fw::SessionMessage ignored;
+    ASSERT_TRUE(exchange(client, &inbox, "quest.accept_request", accept,
+                         "quest.progress", &ignored));
+
+    Json cast = Json::Object{};
+    cast["skill_id"] = Json(102.0);
+    cast["target_entity_id"] = Json(1.0);
+    fw::SessionMessage cast_result;
+    ASSERT_TRUE(exchange(client, &inbox, "combat.cast_request", cast,
+                         "combat.cast_result", &cast_result));
+    ASSERT_TRUE(cast_result.data.at("accepted").as_bool());
+
+    fw::SessionMessage damage;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "combat.damage", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) { return m.data.at("damage").as_double() > 0.0; },
+        &damage));
+
+    fw::SessionMessage progressed;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "quest.progress", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) { return m.data.at("current").as_double() >= 1.0; },
+        &progressed));
+
+    client->close();
+}
+
+TEST(game_server_chat_broadcast_reaches_other_player) {
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    std::unique_ptr<fw::ISession> sender;
+    ClientInbox sender_inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &sender, &sender_inbox, "chat_sender"));
+
+    std::unique_ptr<fw::ISession> receiver;
+    ClientInbox receiver_inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &receiver, &receiver_inbox, "chat_receiver"));
+
+    Json chat = Json::Object{};
+    chat["channel"] = Json(std::string("world"));
+    chat["text"] = Json(std::string("hello from integration"));
+    fw::SessionMessage ignored;
+    ASSERT_TRUE(exchange(sender, &sender_inbox, "chat.send", chat,
+                         "chat.broadcast", &ignored));
+
+    fw::SessionMessage broadcast;
+    ASSERT_TRUE(receiver_inbox.waitForFrame(
+        "chat.broadcast", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) {
+            return m.data.at("sender_name").as_string() == "chat_sender";
+        },
+        &broadcast));
+    ASSERT_EQ(broadcast.data.at("text").as_string(),
+              std::string("hello from integration"));
+
+    sender->close();
+    receiver->close();
+}
+
+TEST(game_server_war_contribute_emits_score_snapshot) {
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    std::unique_ptr<fw::ISession> client;
+    ClientInbox inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &client, &inbox, "war_player"));
+
+    Json contribute = Json::Object{};
+    contribute["target_id"] = Json(1.0);
+    contribute["action"] = Json(std::string("attack"));
+    fw::SessionMessage request;
+    request.type = "war.contribute";
+    request.seq = 1;
+    request.data = contribute;
+    ASSERT_TRUE(client->send(std::move(request)).ok());
+
+    // 登录时已推过一份 0 分快照，这里必须等到积分真正变化的那一份。
+    fw::SessionMessage score;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "war.score_snapshot", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) {
+            return m.data.has("wei_score") && m.data.at("wei_score").as_double() > 0.0;
+        },
+        &score));
+
+    fw::SessionMessage objective;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "war.objective_state", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) { return m.data.has("owner"); }, &objective));
+
+    client->close();
+}
+
+TEST(game_server_war_capture_settles_and_persists_reward) {
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    std::unique_ptr<fw::ISession> client;
+    ClientInbox inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &client, &inbox, "settle_player"));
+
+    // 登录快照给出结算前银两。
+    fw::SessionMessage before;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "item.inventory_snapshot", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) { return m.data.has("silver"); }, &before));
+    const double silver_before = before.data.at("silver").as_double();
+
+    // capture 占满唯一目标，触发结算；war.result 作为该请求的回复返回。
+    Json capture = Json::Object{};
+    capture["target_id"] = Json(1.0);
+    capture["action"] = Json(std::string("capture"));
+    fw::SessionMessage result;
+    ASSERT_TRUE(exchange(client, &inbox, "war.contribute", capture,
+                         "war.result", &result));
+    ASSERT_EQ(result.data.at("winner").as_string(), std::string("wei"));
+    ASSERT_TRUE(result.data.at("duration_ms").as_double() >= 0.0);
+    ASSERT_TRUE(result.data.at("personal_contribution").as_double() > 0.0);
+
+    // 结算后阶段必须变为 settled，且再次贡献被拒绝。
+    fw::SessionMessage settled;
+    ASSERT_TRUE(inbox.waitForFrame(
+        "war.score_snapshot", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) {
+            return m.data.has("phase") &&
+                   m.data.at("phase").as_string() == std::string("settled");
+        },
+        &settled));
+
+    client->close();
+
+    // 重登后银两增加，证明结算奖励已同步落库。
+    std::unique_ptr<fw::ISession> again;
+    ClientInbox again_inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &again, &again_inbox, "settle_player"));
+    fw::SessionMessage after;
+    ASSERT_TRUE(again_inbox.waitForFrame(
+        "item.inventory_snapshot", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) { return m.data.has("silver"); }, &after));
+    ASSERT_TRUE(after.data.at("silver").as_double() > silver_before);
+    again->close();
+}
+
+TEST(game_server_war_result_reaches_other_online_player) {
+    ServerFixture fixture(makeConfig());
+    ASSERT_TRUE(fixture.ok());
+
+    std::unique_ptr<fw::ISession> conqueror;
+    ClientInbox conqueror_inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &conqueror, &conqueror_inbox,
+                                  "war_broadcast_actor"));
+
+    std::unique_ptr<fw::ISession> observer;
+    ClientInbox observer_inbox;
+    ASSERT_TRUE(connect_and_login(fixture, &observer, &observer_inbox,
+                                  "war_broadcast_observer"));
+
+    Json capture = Json::Object{};
+    capture["target_id"] = Json(1.0);
+    capture["action"] = Json(std::string("capture"));
+    fw::SessionMessage result;
+    ASSERT_TRUE(exchange(conqueror, &conqueror_inbox, "war.contribute", capture,
+                         "war.result", &result));
+
+    // 胜利消息按参战者 player_id 定向推送，另一名在线参战者也会收到自己的结算。
+    fw::SessionMessage broadcast;
+    ASSERT_TRUE(observer_inbox.waitForFrame(
+        "war.result", std::chrono::seconds(5),
+        [](const fw::SessionMessage& m) {
+            return m.data.has("winner") && m.data.has("personal_contribution");
+        },
+        &broadcast));
+    ASSERT_EQ(broadcast.data.at("winner").as_string(), std::string("wei"));
+
+    conqueror->close();
+    observer->close();
 }

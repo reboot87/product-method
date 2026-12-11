@@ -6,6 +6,7 @@
 // 渲染器本身不碰网络。NullRenderer 用于无显示器 CI 与帧循环单测，
 // SdlRenderer 才是生产路径——两者共用同一接口，便于注入。
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -21,6 +22,8 @@ struct RendererConfig {
     int height{640};
     std::string font_path;
     bool vsync{false};
+    // 离屏渲染：隐藏窗口 + 软件渲染，供无显示器的截图/demo 使用。
+    bool offscreen{false};
 };
 
 class IRenderer {
@@ -66,6 +69,14 @@ public:
                             const UiState& ui) override;
     int width() const override;
     int height() const override;
+
+    // 把当前帧像素导出为 24-bit PPM（可被 PIL/ImageMagick 读取），
+    // 仅用于离线演示与视觉验收；不参与正常游戏渲染流程。
+    fw::Result<void> save_ppm(const std::string& path) const;
+
+    // 覆盖结算动画的时钟，供离线逐帧导出 GIF；置空则回到实时时钟。
+    void override_animation_now(std::chrono::steady_clock::time_point now);
+    void clear_animation_override();
 
 private:
     struct Impl;

@@ -109,6 +109,9 @@ public:
     // 返回 false 表示该玩家不在线。
     bool find_session_by_player(std::uint64_t player_id, std::uint64_t* session_id) const;
 
+    // 当前在线玩家 ID 列表：服务端主动广播时按玩家找会话。
+    void authenticated_players(std::vector<std::uint64_t>* out) const;
+
     // 速率限制检查：是否允许该会话再处理一条消息。
     // 超出时按配置决定是否断开。
     bool allow_message(std::uint64_t session_id, bool* should_disconnect);

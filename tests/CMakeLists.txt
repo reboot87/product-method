@@ -63,6 +63,13 @@ add_executable(unit_game_domain
 )
 target_link_libraries(unit_game_domain PRIVATE app_lib framework game_domain)
 
+# 游戏用例组：应用编排层（意图 → 领域规则 → 通知/持久化标记）。
+add_executable(unit_game_application
+    ${TEST_COMMON_SOURCES}
+    test_game_application.cpp
+)
+target_link_libraries(unit_game_application PRIVATE app_lib framework game_application game_domain game_server game_protocol)
+
 # 游戏配置组：配置表加载、引用完整性校验与导出产物一致性。
 add_executable(unit_game_config
     ${TEST_COMMON_SOURCES}
@@ -176,6 +183,7 @@ foreach(test_target
         unit_session_server
         unit_concurrency
         unit_game_domain
+        unit_game_application
         unit_game_config
         unit_game_protocol
         unit_game_server
@@ -259,6 +267,7 @@ endforeach()
 register_robust_test(unit_core unit_core --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_concurrency unit_concurrency --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_domain unit_game_domain --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
+register_robust_test(unit_game_application unit_game_application --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_config unit_game_config --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_protocol unit_game_protocol --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)
 register_robust_test(unit_game_server unit_game_server --stdio-helper=$<TARGET_FILE:stdio_rpc_helper>)

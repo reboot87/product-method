@@ -177,6 +177,16 @@ bool SessionRegistry::find_session_by_player(std::uint64_t player_id,
     return true;
 }
 
+void SessionRegistry::authenticated_players(std::vector<std::uint64_t>* out) const {
+    if (out == nullptr) return;
+    out->clear();
+    std::lock_guard<std::mutex> lock(mutex_);
+    out->reserve(player_sessions_.size());
+    for (const auto& entry : player_sessions_) {
+        out->push_back(entry.first);
+    }
+}
+
 bool SessionRegistry::allow_message(std::uint64_t session_id, bool* should_disconnect) {
     if (should_disconnect != nullptr) {
         *should_disconnect = false;

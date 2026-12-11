@@ -373,7 +373,8 @@ SIGTERM 优雅停机）；CI 新增 `docker-image` job 做同类门禁，防止 
 
 第 1–9 步已全部完成并通过门禁（进度见第 8 节）。当前状态：
 
-- 本机 `ctest` 21/21 全绿；CI 覆盖三平台构建 + MinGW + sanitizer + 稳定性门禁，并已增加 Docker 镜像构建与容器冒烟门禁，防止 Dockerfile 回归。
+- 本机 `ctest` 22/22 全绿（新增 `unit_game_application` 用例组）；CI 覆盖三平台构建 + MinGW + sanitizer + 稳定性门禁，并已增加 Docker 镜像构建与容器冒烟门禁，防止 Dockerfile 回归。
+- 玩法闭环 M1–M4 已按 `docs/GAMEPLAY_LOOP_USE_CASES.md` 落地：新增 `game/application` 用例层，服务端注册施法/拾取/穿脱/升星/任务/聊天/国战 handler，登录下发背包与任务快照，客户端由服务端消息驱动 UI，并补齐进程级端到端测试。当前怪物、掉落与国战目标为演示用的确定性种子世界，完整地图、怪物 AI 与奖励发放仍属后续内容。
 - 500 人 / 30 分钟容量验收通过（tick P50/P99 = 1/2 ms，广播 P99 = 10 ms，失败帧 0）；实测数据、短时门禁偶发临界波动与未实测边界均如实记录在 `docs/CAPACITY.md`。
 - 镜像 `product-method/game-server:latest` 已在本机构建并实测：`/healthz`、`/readyz` 200，`/metrics` 正常，`game-ops-tool inspect` 通过，SIGTERM 优雅停机 1.03 s / 退出码 0；构建与运行踩坑记录在 `docs/TROUBLESHOOTING.md` 现象 8。
 

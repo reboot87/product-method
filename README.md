@@ -193,6 +193,8 @@ third_party/vendor/   SDL2 / SQLite 锁定版本归档（SHA256 校验，构建�
 ./build/release/bin/game-client --endpoint tcp://127.0.0.1:8080 --account hero --token dev
 ```
 
+**玩法闭环（第一批）**：新增 `game/application` 用例层，服务端已接通施法/伤害、拾取、装备穿脱与升星、任务接取/提交、聊天广播、国战贡献；登录时下发背包与任务快照，客户端 UI 由服务端消息驱动。用例设计与验收点见 `docs/GAMEPLAY_LOOP_USE_CASES.md`；当前怪物/掉落/国战目标是演示用种子世界，完整地图与怪物 AI 仍需后续实现。
+
 **容量与安全门禁**（第 8 步）：`game-capacity-probe` 用单线程 poll 复用驱动
 500 个虚拟玩家，验证 tick P99 < 16.6ms、广播 P99 < 50ms、零崩溃：
 

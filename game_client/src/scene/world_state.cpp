@@ -67,6 +67,8 @@ void WorldState::apply_message(const fw::SessionMessage& message) {
         apply_inventory(data);
     } else if (message.type == "item.pickup_result") {
         push_log(data.has("success") && data.at("success").as_bool() ? "拾取成功" : "拾取失败");
+    } else if (message.type == "item.upgrade_result") {
+        push_log(data.has("upgraded") && data.at("upgraded").as_bool() ? "升星成功" : "升星失败");
     } else if (message.type == "quest.progress") {
         apply_quest_progress(data);
     } else if (message.type == "quest.complete") {
@@ -353,8 +355,15 @@ void WorldState::apply_war_objective(const fw::Json& data) {
 }
 
 void WorldState::apply_war_result(const fw::Json& data) {
-    push_log("国战结算: 胜方=" + text(data, "winner") + " 个人贡献=" +
-             std::to_string(number(data, "personal_contribution")));
+    ui_.war_result.winner = text(data, "winner");
+    ui_.war_result.duration_ms = uint_number(data, "duration_ms");
+    ui_.war_result.personal_contribution =
+        static_cast<std::int64_t>(number(data, "personal_contribution"));
+    ui_.war_result.received = true;
+    ui_.war_result.received_at = std::chrono::steady_clock::now();
+    push_log("国战结算: 胜方=" + ui_.war_result.winner + " 个人贡献=" +
+             std::to_string(ui_.war_result.personal_contribution) + " 时长=" +
+             std::to_string(ui_.war_result.duration_ms) + "ms");
 }
 
 EntityState& WorldState::ensure_entity(std::uint64_t id) {

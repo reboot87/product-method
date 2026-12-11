@@ -148,6 +148,13 @@ MessageSchema makeSessionLoginResult() {
     schema.fields = {
         makeNumber("player_id", FieldType::Uint64, true, 0, kMaxEntityId),
         makeString("account", true, kMaxAccountLength),
+        makeNumber("class_id", FieldType::Uint32, true, 0, kMaxTemplateId),
+        makeNumber("level", FieldType::Uint32, true, kMinLevelValue, kMaxLevelValue),
+        makeNumber("experience", FieldType::Int64, true, kMinAmountValue, kMaxAmountValue),
+        makeNumber("silver", FieldType::Int64, true, kMinAmountValue, kMaxAmountValue),
+        makeNumber("x", FieldType::Int64, true, kMinWorldCoordinate, kMaxWorldCoordinate),
+        makeNumber("y", FieldType::Int64, true, kMinWorldCoordinate, kMaxWorldCoordinate),
+        makeEntityArray("active_quest_ids", true),
     };
     return schema;
 }

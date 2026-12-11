@@ -28,6 +28,8 @@
 
 #include "framework/net/http.hpp"
 #include "framework/net/session_server.hpp"
+#include "game/application/gameplay_use_cases.hpp"
+#include "game/domain/rng.hpp"
 #include "game/infrastructure/config_loader.hpp"
 #include "game/infrastructure/sqlite_player_repository.hpp"
 #include "game/server/aoi_broadcaster.hpp"
@@ -139,6 +141,17 @@ public:
 private:
     // 绑定业务用例。
     void bindHandlers();
+    // 从已加载的配置表装配应用用例层与演示世界。
+    void install_gameplay();
+    // 把用例产出通知路由给请求方/目标玩家/在线玩家。
+    void emit_notifications(game::server::DispatchContext& ctx,
+                            const std::vector<game::application::Notification>& notifications,
+                            std::uint64_t player_id);
+    // 登录后下发完整玩法快照。
+    void push_login_snapshots(game::server::DispatchContext& ctx,
+                              const PlayerRecord& record);
+    // 关键事件同步落库。
+    void persist_player(const PlayerRecord& record);
     // 逐帧推进权威移动并广播位置更新。
     void advance_movements(TickLoop::TickContext& ctx);
     // 把实体位置放入异步落库队列（逻辑帧只入队，DB IO 在独立线程）。
@@ -158,6 +171,10 @@ private:
 
     // 配置与规则。
     GameConfig game_config_;
+
+    // 应用用例层：随机源与运行时状态由组合根持有。
+    std::unique_ptr<game::domain::Rng> gameplay_rng_;
+    std::unique_ptr<game::application::GameplayUseCases> gameplay_;
 
     // 持久化。
     std::unique_ptr<SqlitePlayerRepository> repository_;

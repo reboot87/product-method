@@ -2,14 +2,21 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <thread>
 
+#include "game/application/constants.hpp"
+#include "game/apps/constants.hpp"
+#include "game/domain/value_types.hpp"
 #include "game/protocol/protocol.hpp"
 #include "game/server/constants.hpp"
 
 namespace game::apps {
 
 using namespace game::server;
+using game::application::GameplayTables;
+using game::application::Notification;
+using game::application::UseCaseOutcome;
 
 namespace {
 
@@ -18,6 +25,20 @@ std::int64_t nowMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::system_clock::now().time_since_epoch())
         .count();
+}
+
+// war.result 的 winner 是协议枚举（平局为 draw），与国战归属枚举不同。
+std::string_view war_winner_name(game::domain::Nation winner) {
+    switch (winner) {
+    case game::domain::Nation::Wei:
+        return game::application::kOwnerWei;
+    case game::domain::Nation::Shu:
+        return game::application::kOwnerShu;
+    case game::domain::Nation::Wu:
+        return game::application::kOwnerWu;
+    default:
+        return game::application::kWarWinnerDraw;
+    }
 }
 
 // 玩家 ID 生成器：服务端分配，客户端不可自选。
@@ -54,6 +75,9 @@ fw::Result<void> GameServer::start() {
         return fw::make_error(config.error().code, config.error().message);
     }
     game_config_ = config.value();
+
+    // 1a) 装配应用用例层与演示世界（随机种子固定，便于复盘）。
+    install_gameplay();
 
     // 2) 打开存档库（含 schema 迁移）。
     auto repository = game::server::SqlitePlayerRepository::open(config_.database_path);
@@ -310,6 +334,110 @@ std::uint64_t GameServer::handled_messages() const {
     return dispatcher_.handled_count();
 }
 
+void GameServer::install_gameplay() {
+    gameplay_rng_ = std::make_unique<game::domain::DeterministicRng>(kGameplayRngSeed);
+    GameplayTables tables;
+    tables.classes = &game_config_.classes;
+    tables.skills = &game_config_.skills;
+    tables.quests = &game_config_.quests;
+    tables.progression = &game_config_.progression;
+    tables.combat = &game_config_.combat;
+    tables.equipment = &game_config_.equipment;
+    tables.equipment_templates = &game_config_.equipmentTemplates;
+    tables.sets = &game_config_.sets;
+    tables.war = &game_config_.war;
+    tables.war_objectives = &game_config_.warObjectives;
+    gameplay_ = std::make_unique<game::application::GameplayUseCases>(tables, *gameplay_rng_);
+    gameplay_->seed_world();
+    // 国战计时起点：服务端世界初始化时刻，供 war.result 的 duration_ms 使用。
+    gameplay_->state().war_started_ms = static_cast<std::uint64_t>(nowMs());
+}
+
+void GameServer::emit_notifications(game::server::DispatchContext& ctx,
+                                    const std::vector<Notification>& notifications,
+                                    std::uint64_t player_id) {
+    for (const auto& notification : notifications) {
+        const bool is_request_reply =
+            notification.type == "combat.cast_result" ||
+            notification.type == "item.pickup_result" ||
+            notification.type == "item.upgrade_result";
+        if (notification.target_player != 0) {
+            std::uint64_t target_session = 0;
+            if (!sessions_.find_session_by_player(notification.target_player, &target_session)) {
+                continue;
+            }
+            if (notification.target_player == player_id && is_request_reply) {
+                ctx.reply(notification.type, notification.payload);
+            } else {
+                ctx.broadcast_to(target_session, notification.type, notification.payload);
+            }
+            continue;
+        }
+
+        if (notification.aoi_broadcast) {
+            std::vector<std::uint64_t> online;
+            sessions_.authenticated_players(&online);
+            for (const auto online_player : online) {
+                std::uint64_t target_session = 0;
+                if (sessions_.find_session_by_player(online_player, &target_session)) {
+                    ctx.broadcast_to(target_session, notification.type, notification.payload);
+                }
+            }
+            continue;
+        }
+        ctx.push(notification.type, notification.payload);
+    }
+}
+
+void GameServer::push_login_snapshots(game::server::DispatchContext& ctx,
+                                      const PlayerRecord& record) {
+    fw::Json inventory = fw::Json::Object{};
+    fw::Json item_ids = fw::Json::Array{};
+    for (const auto& item : record.equipment) {
+        item_ids.push_back(fw::Json(static_cast<double>(item.item_id)));
+    }
+    inventory["item_ids"] = std::move(item_ids);
+    inventory["silver"] = fw::Json(static_cast<double>(record.silver));
+    inventory["capacity"] = fw::Json(static_cast<double>(record.equipment.size()));
+    ctx.push("item.inventory_snapshot", std::move(inventory));
+
+    const auto owner = gameplay_->state().quest_progress.find(record.player_id);
+    for (const auto quest_id : record.active_quests) {
+        fw::Json progress = fw::Json::Object{};
+        progress["quest_id"] = fw::Json(static_cast<double>(quest_id));
+        progress["objective_index"] = fw::Json(static_cast<double>(0));
+        progress["current"] = fw::Json(static_cast<double>(0));
+        progress["required"] = fw::Json(static_cast<double>(1));
+        if (owner != gameplay_->state().quest_progress.end()) {
+            const auto entry = owner->second.find(quest_id);
+            if (entry != owner->second.end() && !entry->second.objectives.empty()) {
+                const auto& objective = entry->second.objectives.front();
+                progress["current"] = fw::Json(static_cast<double>(objective.progress));
+                progress["required"] = fw::Json(static_cast<double>(objective.required));
+            }
+        }
+        ctx.push("quest.progress", std::move(progress));
+    }
+
+    auto score_of = [this](game::domain::Nation nation) {
+        for (const auto& entry : gameplay_->state().war.nations) {
+            if (entry.nation == nation) return entry.score;
+        }
+        return 0;
+    };
+    fw::Json scores = fw::Json::Object{};
+    scores["wei_score"] = fw::Json(static_cast<double>(score_of(game::domain::Nation::Wei)));
+    scores["shu_score"] = fw::Json(static_cast<double>(score_of(game::domain::Nation::Shu)));
+    scores["wu_score"] = fw::Json(static_cast<double>(score_of(game::domain::Nation::Wu)));
+    scores["phase"] = fw::Json(std::string(game::application::kPhaseBattle));
+    scores["tick"] = fw::Json(static_cast<double>(ctx.tick()));
+    ctx.push("war.score_snapshot", std::move(scores));
+}
+
+void GameServer::persist_player(const PlayerRecord& record) {
+    (void)repository_->save(record);
+}
+
 void GameServer::bindHandlers() {
     // 握手：版本不兼容时明确拒绝，不允许客户端带着错误语义进入业务消息。
     dispatcher_.register_handler(
@@ -395,6 +523,12 @@ void GameServer::bindHandlers() {
             // 加入 AOI：登录角色进入场景视野管理。
             aoi_.add_receiver(record.player_id, record.x, record.y);
 
+            // 应用用例运行时：魔法值与国战阵营在登录时初始化。
+            auto& runtime = gameplay_->state().runtimes[record.player_id];
+            runtime.mp = game::application::kDefaultMaxMp;
+            runtime.max_mp = game::application::kDefaultMaxMp;
+            runtime.nation = game::domain::Nation::Wei;
+
             // 审计：登录是安全事件，必须留痕。
             AuditEvent event;
             event.type = AuditEventType::Login;
@@ -415,7 +549,13 @@ void GameServer::bindHandlers() {
             reply["silver"] = fw::Json(static_cast<double>(record.silver));
             reply["x"] = fw::Json(static_cast<double>(record.x));
             reply["y"] = fw::Json(static_cast<double>(record.y));
+            fw::Json quest_ids = fw::Json::Array{};
+            for (const auto quest_id : record.active_quests) {
+                quest_ids.push_back(fw::Json(static_cast<double>(quest_id)));
+            }
+            reply["active_quest_ids"] = std::move(quest_ids);
             ctx.reply("session.login_result", reply);
+            push_login_snapshots(ctx, record);
             *outcome = DispatchOutcome::Ok;
         });
 
@@ -454,6 +594,296 @@ void GameServer::bindHandlers() {
             ack["y"] = fw::Json(state->y);
             ack["tick"] = fw::Json(static_cast<double>(ctx.tick()));
             ctx.reply("move.update", ack);
+            *outcome = DispatchOutcome::Ok;
+        });
+
+    auto reject = [this](DispatchContext& ctx, const std::string& reason,
+                         DispatchOutcome* outcome) {
+        fw::Json error = fw::Json::Object{};
+        error["code"] = fw::Json(static_cast<double>(kProtocolErrorCode));
+        error["message"] = fw::Json(reason);
+        ctx.reply("session.error", std::move(error));
+        *outcome = DispatchOutcome::Rejected;
+    };
+    auto load_player = [this](std::uint64_t player_id, PlayerRecord* out) {
+        auto found = repository_->find_by_id(player_id);
+        if (!found.ok() || !found.value().has_value()) return false;
+        *out = *found.value();
+        return true;
+    };
+
+    dispatcher_.register_handler(
+        "combat.cast_request", [this, load_player, reject](DispatchContext& ctx,
+                                                           const fw::Json& payload,
+                                                           DispatchOutcome* outcome) {
+            PlayerRecord record;
+            if (!load_player(ctx.player_id(), &record)) {
+                reject(ctx, "player_not_found", outcome);
+                return;
+            }
+            auto& runtime = gameplay_->state().runtimes[ctx.player_id()];
+            const auto skill_id = static_cast<game::domain::TemplateId>(
+                payload.at("skill_id").as_uint());
+            const auto target_id = payload.at("target_entity_id").as_uint();
+            const auto result = gameplay_->cast_skill(record, runtime, skill_id,
+                                                      target_id, ctx.tick());
+            if (!result.ok) {
+                fw::Json reply = fw::Json::Object{};
+                reply["skill_id"] = fw::Json(static_cast<double>(skill_id));
+                reply["accepted"] = fw::Json(false);
+                reply["reason"] = fw::Json(result.reason);
+                ctx.reply("combat.cast_result", std::move(reply));
+                *outcome = DispatchOutcome::Rejected;
+                return;
+            }
+            emit_notifications(ctx, result.notifications, ctx.player_id());
+            if (result.persist) persist_player(record);
+            *outcome = DispatchOutcome::Ok;
+        });
+
+    dispatcher_.register_handler(
+        "item.pickup_request", [this, load_player, reject](DispatchContext& ctx,
+                                                           const fw::Json& payload,
+                                                           DispatchOutcome* outcome) {
+            PlayerRecord record;
+            if (!load_player(ctx.player_id(), &record)) {
+                reject(ctx, "player_not_found", outcome);
+                return;
+            }
+            const auto entity_id = payload.at("entity_id").as_uint();
+            const auto result = gameplay_->pickup_item(record, entity_id);
+            if (!result.ok) {
+                fw::Json reply = fw::Json::Object{};
+                reply["entity_id"] = fw::Json(static_cast<double>(entity_id));
+                reply["success"] = fw::Json(false);
+                ctx.reply("item.pickup_result", std::move(reply));
+                *outcome = DispatchOutcome::Rejected;
+                return;
+            }
+            emit_notifications(ctx, result.notifications, ctx.player_id());
+            persist_player(record);
+            *outcome = DispatchOutcome::Ok;
+        });
+
+    dispatcher_.register_handler(
+        "item.equip_request", [this, load_player, reject](DispatchContext& ctx,
+                                                          const fw::Json& payload,
+                                                          DispatchOutcome* outcome) {
+            PlayerRecord record;
+            if (!load_player(ctx.player_id(), &record)) {
+                reject(ctx, "player_not_found", outcome);
+                return;
+            }
+            const auto result = gameplay_->equip_item(
+                record, payload.at("item_id").as_uint(), payload.at("slot").as_string());
+            if (!result.ok) {
+                reject(ctx, result.reason, outcome);
+                return;
+            }
+            emit_notifications(ctx, result.notifications, ctx.player_id());
+            persist_player(record);
+            *outcome = DispatchOutcome::Ok;
+        });
+
+    dispatcher_.register_handler(
+        "item.unequip_request", [this, load_player, reject](DispatchContext& ctx,
+                                                            const fw::Json& payload,
+                                                            DispatchOutcome* outcome) {
+            PlayerRecord record;
+            if (!load_player(ctx.player_id(), &record)) {
+                reject(ctx, "player_not_found", outcome);
+                return;
+            }
+            const auto result = gameplay_->unequip_item(record, payload.at("item_id").as_uint());
+            if (!result.ok) {
+                reject(ctx, result.reason, outcome);
+                return;
+            }
+            emit_notifications(ctx, result.notifications, ctx.player_id());
+            persist_player(record);
+            *outcome = DispatchOutcome::Ok;
+        });
+
+    dispatcher_.register_handler(
+        "item.upgrade_request", [this, load_player, reject](DispatchContext& ctx,
+                                                            const fw::Json& payload,
+                                                            DispatchOutcome* outcome) {
+            PlayerRecord record;
+            if (!load_player(ctx.player_id(), &record)) {
+                reject(ctx, "player_not_found", outcome);
+                return;
+            }
+            const auto item_id = payload.at("item_id").as_uint();
+            const auto target_star = static_cast<std::uint32_t>(
+                payload.at("target_star").as_uint());
+            const auto result = gameplay_->upgrade_item(record, item_id, target_star);
+            if (!result.ok) {
+                reject(ctx, result.reason, outcome);
+                return;
+            }
+            emit_notifications(ctx, result.notifications, ctx.player_id());
+            persist_player(record);
+
+            AuditEvent event;
+            event.type = AuditEventType::ItemUpgrade;
+            event.player_id = ctx.player_id();
+            event.session_id = ctx.session_id();
+            event.timestamp_ms = nowMs();
+            event.detail = fw::Json::Object{};
+            event.detail["item_id"] = fw::Json(static_cast<double>(item_id));
+            event.detail["target_star"] = fw::Json(static_cast<double>(target_star));
+            audit_.append(event);
+            *outcome = DispatchOutcome::Ok;
+        });
+
+    dispatcher_.register_handler(
+        "quest.accept_request", [this, load_player, reject](DispatchContext& ctx,
+                                                            const fw::Json& payload,
+                                                            DispatchOutcome* outcome) {
+            PlayerRecord record;
+            if (!load_player(ctx.player_id(), &record)) {
+                reject(ctx, "player_not_found", outcome);
+                return;
+            }
+            const auto quest_id = static_cast<game::domain::TemplateId>(
+                payload.at("quest_id").as_uint());
+            const auto result = gameplay_->accept_quest(record, quest_id);
+            if (!result.ok) {
+                reject(ctx, result.reason, outcome);
+                return;
+            }
+            emit_notifications(ctx, result.notifications, ctx.player_id());
+            persist_player(record);
+            *outcome = DispatchOutcome::Ok;
+        });
+
+    dispatcher_.register_handler(
+        "quest.submit_request", [this, load_player, reject](DispatchContext& ctx,
+                                                            const fw::Json& payload,
+                                                            DispatchOutcome* outcome) {
+            PlayerRecord record;
+            if (!load_player(ctx.player_id(), &record)) {
+                reject(ctx, "player_not_found", outcome);
+                return;
+            }
+            const auto quest_id = static_cast<game::domain::TemplateId>(
+                payload.at("quest_id").as_uint());
+            const auto result = gameplay_->submit_quest(record, quest_id);
+            if (!result.ok) {
+                reject(ctx, result.reason, outcome);
+                return;
+            }
+            emit_notifications(ctx, result.notifications, ctx.player_id());
+            persist_player(record);
+
+            AuditEvent event;
+            event.type = AuditEventType::QuestReward;
+            event.player_id = ctx.player_id();
+            event.session_id = ctx.session_id();
+            event.timestamp_ms = nowMs();
+            event.detail = fw::Json::Object{};
+            event.detail["quest_id"] = fw::Json(static_cast<double>(quest_id));
+            audit_.append(event);
+            *outcome = DispatchOutcome::Ok;
+        });
+
+    dispatcher_.register_handler(
+        "chat.send", [this, load_player, reject](DispatchContext& ctx,
+                                                 const fw::Json& payload,
+                                                 DispatchOutcome* outcome) {
+            PlayerRecord record;
+            if (!load_player(ctx.player_id(), &record)) {
+                reject(ctx, "player_not_found", outcome);
+                return;
+            }
+            const auto result = gameplay_->send_chat(record, payload.at("channel").as_string(),
+                                                     payload.at("text").as_string(),
+                                                     static_cast<std::uint64_t>(nowMs()));
+            if (!result.ok) {
+                reject(ctx, result.reason, outcome);
+                return;
+            }
+            emit_notifications(ctx, result.notifications, ctx.player_id());
+            *outcome = DispatchOutcome::Ok;
+        });
+
+    dispatcher_.register_handler(
+        "war.contribute", [this, load_player, reject](DispatchContext& ctx,
+                                                      const fw::Json& payload,
+                                                      DispatchOutcome* outcome) {
+            PlayerRecord record;
+            if (!load_player(ctx.player_id(), &record)) {
+                reject(ctx, "player_not_found", outcome);
+                return;
+            }
+            auto& runtime = gameplay_->state().runtimes[ctx.player_id()];
+            const auto result = gameplay_->war_contribute(
+                record, runtime, payload.at("target_id").as_uint(),
+                payload.at("action").as_string(), static_cast<std::uint64_t>(nowMs()));
+            if (!result.ok) {
+                reject(ctx, result.reason, outcome);
+                return;
+            }
+            emit_notifications(ctx, result.notifications, ctx.player_id());
+            persist_player(record);
+
+            // 国战结算：逐人落库奖励银两并写审计。
+            if (result.settlement.has_value()) {
+                const auto& settlement = *result.settlement;
+                for (const auto& reward : settlement.rewards) {
+                    auto stored = repository_->find_by_id(reward.player_id);
+                    if (!stored.ok() || !stored.value().has_value()) {
+                        continue;
+                    }
+                    PlayerRecord winner_record = *stored.value();
+                    winner_record.silver += reward.silver;
+
+                    AuditEvent event;
+                    event.type = AuditEventType::SilverChange;
+                    event.player_id = reward.player_id;
+                    event.session_id = ctx.session_id();
+                    event.timestamp_ms = nowMs();
+                    event.detail = fw::Json::Object{};
+                    event.detail["reason"] = fw::Json(std::string("war_result"));
+                    event.detail["silver"] = fw::Json(static_cast<double>(reward.silver));
+                    event.detail["contribution"] =
+                        fw::Json(static_cast<double>(reward.contribution));
+                    audit_.append(event);
+
+                    persist_player(winner_record);
+                }
+
+                // 结算公告：所有在线玩家都收到结果，参战者带个人贡献，其他人为 0。
+                // 发起人用 reply（回显 seq），其余用定向推送（seq=0）。
+                std::vector<std::uint64_t> online_players;
+                sessions_.authenticated_players(&online_players);
+                for (const auto online_player : online_players) {
+                    std::int64_t personal = 0;
+                    for (const auto& reward : settlement.rewards) {
+                        if (reward.player_id == online_player) {
+                            personal = reward.contribution;
+                            break;
+                        }
+                    }
+                    fw::Json result_payload = fw::Json::Object{};
+                    result_payload["winner"] =
+                        fw::Json(std::string(war_winner_name(settlement.winner)));
+                    result_payload["duration_ms"] =
+                        fw::Json(static_cast<double>(settlement.duration_ms));
+                    result_payload["personal_contribution"] =
+                        fw::Json(static_cast<double>(personal));
+
+                    if (online_player == ctx.player_id()) {
+                        ctx.reply("war.result", result_payload);
+                    } else {
+                        std::uint64_t target_session = 0;
+                        if (sessions_.find_session_by_player(online_player, &target_session)) {
+                            ctx.broadcast_to(target_session, "war.result",
+                                             std::move(result_payload));
+                        }
+                    }
+                }
+            }
             *outcome = DispatchOutcome::Ok;
         });
 }

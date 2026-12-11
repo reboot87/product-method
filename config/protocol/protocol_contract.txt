@@ -5,7 +5,7 @@ session.hello client_to_server session version_major:uint32! 0..4294967295 versi
 session.hello_ok server_to_client session version_major:uint32! 0..4294967295 version_minor:uint32! 0..4294967295 tick_rate:uint32! 1..240
 session.error server_to_client session code:uint32! 0..4294967295 message:string! <=128
 session.login client_to_server session account:string! <=64 token:string! <=256
-session.login_result server_to_client session player_id:uint64! 0..1099511627775 account:string! <=64
+session.login_result server_to_client session player_id:uint64! 0..1099511627775 account:string! <=64 class_id:uint32! 0..65535 level:uint32! 0..1000 experience:int64! 0..1000000000000 silver:int64! 0..1000000000000 x:int64! -1000000..1000000 y:int64! -1000000..1000000 active_quest_ids:uint64[]! 0..1099511627775 <=512[]
 session.logout both session reason:string? <=128
 move.request client_to_server movement target_x:int64! -1000000..1000000 target_y:int64! -1000000..1000000
 move.update server_to_client movement entity_id:uint64! 0..1099511627775 x:int64! -1000000..1000000 y:int64! -1000000..1000000 tick:uint64! 0..1099511627775

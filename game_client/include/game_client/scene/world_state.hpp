@@ -58,6 +58,16 @@ struct ChatLine {
     std::string text;
 };
 
+// 国战结算面板数据：由服务端 war.result 驱动，不本地推算。
+struct WarResultState {
+    std::string winner;
+    std::uint64_t duration_ms{0};
+    std::int64_t personal_contribution{0};
+    bool received{false};
+    // 收到 war.result 的时刻，渲染器据此驱动「弹出→停留→淡出」动画。
+    std::chrono::steady_clock::time_point received_at{};
+};
+
 struct UiState {
     std::uint64_t player_id{0};
     std::uint32_t class_id{0};
@@ -73,6 +83,7 @@ struct UiState {
     std::vector<std::uint64_t> inventory_items;
     std::vector<QuestTrackerEntry> quests;
     std::vector<ChatLine> chat;
+    WarResultState war_result;
     std::vector<std::string> event_log;
     bool inventory_open{false};
     bool quest_tracker_open{true};

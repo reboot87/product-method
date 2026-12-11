@@ -167,12 +167,22 @@ target_link_libraries(game_server PUBLIC game_domain game_protocol framework)
 apply_project_warnings(game_server)
 apply_sanitizers(game_server)
 
+# ============ game_application：用例编排层（领域规则 + 仓储接口，不碰 IO） ============
+# 把客户端意图编排为领域调用、通知消息与持久化标记。
+add_library(game_application STATIC
+    game/application/src/gameplay_use_cases.cpp
+)
+target_include_directories(game_application PUBLIC game/application/include)
+target_link_libraries(game_application PUBLIC game_server game_domain game_protocol framework)
+apply_project_warnings(game_application)
+apply_sanitizers(game_application)
+
 # ============ game_apps：组合根（唯一同时看见领域 + 传输 + 持久化的地方） ============
 add_library(game_apps STATIC
     game/apps/src/game_server.cpp
 )
 target_include_directories(game_apps PUBLIC game/apps/include)
-target_link_libraries(game_apps PUBLIC game_server game_infrastructure game_domain game_protocol framework)
+target_link_libraries(game_apps PUBLIC game_application game_server game_infrastructure game_domain game_protocol framework)
 apply_project_warnings(game_apps)
 apply_sanitizers(game_apps)
 
@@ -222,6 +232,27 @@ if(WIN32)
 endif()
 apply_project_warnings(game-capacity-probe)
 apply_sanitizers(game-capacity-probe)
+
+# ============ 国战结算链路演示：打印真实帧流，观察 war.result 效果 ============
+add_executable(game-war-result-demo tools/war_result_demo.cpp)
+target_link_libraries(game-war-result-demo PRIVATE game_apps game_server game_infrastructure
+                      game_domain game_protocol framework)
+if(WIN32)
+    target_compile_definitions(game-war-result-demo PRIVATE _WIN32_WINNT=0x0A00)
+endif()
+apply_project_warnings(game-war-result-demo)
+apply_sanitizers(game-war-result-demo)
+
+# ============ 国战结算可视化验收：真实帧喂给真实渲染器并导出画面 ============
+add_executable(game-war-result-visual tools/war_result_visual.cpp)
+target_link_libraries(game-war-result-visual PRIVATE game_client game_apps game_server
+                      game_infrastructure game_domain game_protocol framework
+                      fw_sdl2 fw_sdl2_ttf fw_sdl2_mixer)
+if(WIN32)
+    target_compile_definitions(game-war-result-visual PRIVATE _WIN32_WINNT=0x0A00)
+endif()
+apply_project_warnings(game-war-result-visual)
+apply_sanitizers(game-war-result-visual)
 
 # ============ app_lib：示例业务（Task），依赖 framework ============
 add_library(app_lib STATIC

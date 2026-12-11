@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -180,10 +181,14 @@ struct SdlRenderer::Impl {
     TTF_Font* font{nullptr};
     TTF_Font* small_font{nullptr};
     TTF_Font* title_font{nullptr};
+    TTF_Font* huge_font{nullptr};
     std::map<std::string, SDL_Texture*> textures;
     int width{0};
     int height{0};
     bool ready{false};
+    // 结算动画时钟覆盖：非空时用该时刻计算动画进度（离线逐帧导出用）。
+    bool has_animation_override{false};
+    std::chrono::steady_clock::time_point animation_override{};
 
     ~Impl() { shutdown(); }
 
@@ -195,9 +200,11 @@ struct SdlRenderer::Impl {
         if (font != nullptr) TTF_CloseFont(font);
         if (small_font != nullptr) TTF_CloseFont(small_font);
         if (title_font != nullptr) TTF_CloseFont(title_font);
+        if (huge_font != nullptr) TTF_CloseFont(huge_font);
         font = nullptr;
         small_font = nullptr;
         title_font = nullptr;
+        huge_font = nullptr;
         if (renderer != nullptr) SDL_DestroyRenderer(renderer);
         if (window != nullptr) SDL_DestroyWindow(window);
         renderer = nullptr;
@@ -468,17 +475,22 @@ struct SdlRenderer::Impl {
 
     SDL_Texture* text_texture(const std::string& value, SDL_Color fg, int size,
                               bool outline = false) {
+        // alpha 不进缓存 key：动画逐帧改变透明度时复用同一张纹理，
+        // 真正的 alpha 由 draw_text 通过 SDL_SetTextureAlphaMod 施加。
+        const SDL_Color opaque_fg{fg.r, fg.g, fg.b, 255};
         const std::string key = "text_" + std::to_string(size) + "_" +
-                                (outline ? "o_" : "") + color_key(fg) + "_" + value;
+                                (outline ? "o_" : "") + color_key(opaque_fg) + "_" + value;
         const auto found = textures.find(key);
         if (found != textures.end()) return found->second;
         TTF_Font* selected = size <= kSmallFontPointSize
                                  ? small_font
-                                 : (size >= kTitleFontPointSize ? title_font : font);
+                                 : (size >= kHugeFontPointSize
+                                        ? huge_font
+                                        : (size >= kTitleFontPointSize ? title_font : font));
         if (selected == nullptr) return nullptr;
         SDL_Surface* surface = nullptr;
         if (outline) {
-            SDL_Surface* base = TTF_RenderUTF8_Blended(selected, value.c_str(), fg);
+            SDL_Surface* base = TTF_RenderUTF8_Blended(selected, value.c_str(), opaque_fg);
             if (base == nullptr) return nullptr;
             SDL_Surface* backing = TTF_RenderUTF8_Blended(
                 selected, value.c_str(), SDL_Color{color(kColorOutline).r,
@@ -491,7 +503,7 @@ struct SdlRenderer::Impl {
             }
             surface = base;
         } else {
-            surface = TTF_RenderUTF8_Blended(selected, value.c_str(), fg);
+            surface = TTF_RenderUTF8_Blended(selected, value.c_str(), opaque_fg);
         }
         if (surface == nullptr) return nullptr;
         SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer, surface);
@@ -500,16 +512,34 @@ struct SdlRenderer::Impl {
         return texture;
     }
 
+    // 用 fg.a 作为纹理 alpha 调制绘制，画完恢复为不透明，避免影响其他文字。
+    void draw_text_texture(SDL_Texture* texture, int x, int y, Uint8 alpha) {
+        if (texture == nullptr) return;
+        (void)SDL_SetTextureAlphaMod(texture, alpha);
+        int tw = 0;
+        int th = 0;
+        if (SDL_QueryTexture(texture, nullptr, nullptr, &tw, &th) == 0) {
+            const SDL_Rect target{x, y, tw, th};
+            (void)SDL_RenderCopy(renderer, texture, nullptr, &target);
+        }
+        (void)SDL_SetTextureAlphaMod(texture, 255);
+    }
+
     void draw_text(int x, int y, const std::string& value,
                    SDL_Color fg = color(kColorText), int size = kDefaultFontPointSize,
                    bool outline = false) {
+        draw_text_texture(text_texture(value, fg, size, outline), x, y, fg.a);
+    }
+
+    // 以 center_x 为水平中心绘制文字（结算面板的大标题用）。
+    void draw_text_centered(int center_x, int y, const std::string& value,
+                            SDL_Color fg, int size, bool outline = false) {
         SDL_Texture* texture = text_texture(value, fg, size, outline);
         if (texture == nullptr) return;
         int tw = 0;
         int th = 0;
         if (SDL_QueryTexture(texture, nullptr, nullptr, &tw, &th) != 0) return;
-        const SDL_Rect target{static_cast<int>(x), static_cast<int>(y), tw, th};
-        SDL_RenderCopy(renderer, texture, nullptr, &target);
+        draw_text_texture(texture, center_x - tw / 2, y, fg.a);
     }
 
     void fill_rect(SDL_Rect rect, SDL_Color fg) {
@@ -1110,6 +1140,155 @@ struct SdlRenderer::Impl {
         }
     }
 
+    // 缓动函数：区间 [0,1] -> 缓动系数，全部钳制在 [0,1]。
+    static double ease_out_cubic(double t) {
+        const double x = std::clamp(t, 0.0, 1.0);
+        return 1.0 - std::pow(1.0 - x, 3.0);
+    }
+    // easeOutBack：先冲过 1 再回落，产生「弹出」的回弹手感；返回值可能 >1。
+    static double ease_out_back(double t) {
+        constexpr double c1 = 1.70158;
+        constexpr double c3 = c1 + 1.0;
+        const double x = std::clamp(t, 0.0, 1.0);
+        return 1.0 + c3 * std::pow(x - 1.0, 3.0) + c1 * std::pow(x - 1.0, 2.0);
+    }
+    static Uint8 alpha_u8(double a) {
+        return static_cast<Uint8>(std::clamp(a, 0.0, 1.0) * 255.0);
+    }
+
+    // 国战结算面板：由服务端 war.result 驱动，自动播放动画。
+    // 时间轴：0..popIn 弹出回弹+内容错峰淡入；随后 hold 停留+描边呼吸；
+    //         最后 fadeOut 淡出上移，动画结束后不再绘制（面板自动消失）。
+    void draw_war_result(const UiState& ui,
+                         std::chrono::steady_clock::time_point now) {
+        if (!ui.war_result.received) return;
+        const auto& result = ui.war_result;
+
+        const double elapsed_ms = std::chrono::duration<double, std::milli>(
+            now - result.received_at).count();
+        if (elapsed_ms < 0.0) return;  // 覆盖时钟早于收到时刻：尚未开始。
+
+        const double pop_ms = kWarResultPopInMs;
+        const double hold_end = pop_ms + kWarResultHoldMs;
+        const double total = hold_end + kWarResultFadeOutMs;
+        if (elapsed_ms >= total) return;  // 动画播完，面板自动消失。
+
+        // ---- 分阶段求整体缩放与透明度 ----
+        double scale = 1.0;
+        double overall_alpha = 1.0;
+        int shift_y = 0;  // 淡出时上移的像素。
+        if (elapsed_ms < pop_ms) {
+            scale = ease_out_back(elapsed_ms / pop_ms);      // 0 -> 1 且回弹。
+            overall_alpha = ease_out_cubic(elapsed_ms / (pop_ms * 0.55));
+        } else if (elapsed_ms < hold_end) {
+            scale = 1.0;
+            overall_alpha = 1.0;
+        } else {
+            const double t = (elapsed_ms - hold_end) / kWarResultFadeOutMs;
+            overall_alpha = 1.0 - ease_out_cubic(t);
+            shift_y = -static_cast<int>(std::lround(t * 26.0));
+        }
+
+        // 半透明遮罩：跟随整体透明度。
+        fill_rect(SDL_Rect{0, 0, width, height},
+                  SDL_Color{6, 10, 18, alpha_u8(0.70 * overall_alpha)});
+
+        // 面板按 scale 缩放，中心保持在视口中央；淡出时整体上移。
+        const int base_w = 560;
+        const int base_h = 300;
+        const int panel_w = std::max(1, static_cast<int>(std::lround(base_w * scale)));
+        const int panel_h = std::max(1, static_cast<int>(std::lround(base_h * scale)));
+        const SDL_Rect box{width / 2 - panel_w / 2,
+                           height / 2 - panel_h / 2 + shift_y, panel_w, panel_h};
+
+        // 描边呼吸：hold 阶段金色亮度在 0.75~1.0 间缓慢起伏。
+        double breathe = 1.0;
+        if (elapsed_ms >= pop_ms && elapsed_ms < hold_end) {
+            const double phase = (elapsed_ms - pop_ms) / 420.0;
+            breathe = 0.78 + 0.22 * (0.5 + 0.5 * std::sin(phase));
+        }
+        const SDL_Color gold = color(kColorGold);
+
+        // 外发光边框 + 主体（透明度叠加整体 alpha）。
+        round_panel(SDL_Rect{box.x - 4, box.y - 4, box.w + 8, box.h + 8},
+                    SDL_Color{90, 62, 16, alpha_u8(0.85 * overall_alpha)},
+                    SDL_Color{gold.r, gold.g, gold.b,
+                              alpha_u8(breathe * 0.9 * overall_alpha)});
+        round_panel(box,
+                    SDL_Color{16, 22, 34, alpha_u8(0.97 * overall_alpha)},
+                    SDL_Color{gold.r, gold.g, gold.b,
+                              alpha_u8(breathe * overall_alpha)});
+
+        // 标题条用普通 panel_title（全不透明），弹出早期用局部纹理 alpha 代替：
+        // 这里在缩放后的框上直接画一条标题带，避免整块标题突兀出现。
+        {
+            const SDL_Rect header{box.x, box.y, box.w, kPanelTitleHeight};
+            fill_rect(header, SDL_Color{color(kColorPanelHeader).r,
+                                        color(kColorPanelHeader).g,
+                                        color(kColorPanelHeader).b,
+                                        alpha_u8(overall_alpha)});
+            fill_rect(SDL_Rect{box.x, box.y + kPanelTitleHeight, box.w, 2},
+                      SDL_Color{gold.r, gold.g, gold.b, alpha_u8(overall_alpha)});
+        }
+
+        const int cx = width / 2;
+        // 内容从面板顶部往下排，随缩放同比例收缩行距。
+        const double content_scale = std::clamp(scale, 0.35, 1.0);
+        int y = box.y + static_cast<int>(std::lround(
+                            (kPanelTitleHeight + 20) * content_scale));
+
+        // 各行错峰淡入：越靠下的内容出现越晚。
+        const auto line_alpha = [&](int index) {
+            const double start = pop_ms * 0.20 + index * kWarResultEntryStaggerMs;
+            return ease_out_cubic((elapsed_ms - start) / (pop_ms * 0.45)) *
+                   overall_alpha;
+        };
+        const auto scaled_font = [&](int base) {
+            return std::max(kSmallFontPointSize,
+                            static_cast<int>(std::lround(base * content_scale)));
+        };
+        const auto tinted = [&](SDL_Color c, double a) {
+            return SDL_Color{c.r, c.g, c.b, alpha_u8(a)};
+        };
+
+        // 胜方文案：魏/蜀/吴/平局。
+        std::string winner_cn;
+        if (result.winner == "wei") winner_cn = "魏 国 胜 利";
+        else if (result.winner == "shu") winner_cn = "蜀 国 胜 利";
+        else if (result.winner == "wu") winner_cn = "吴 国 胜 利";
+        else winner_cn = "平 局";
+        const SDL_Color winner_base = result.winner == "draw"
+                                          ? color(kColorDim) : gold;
+        draw_text_centered(cx, y, winner_cn,
+                           tinted(winner_base, line_alpha(0)),
+                           scaled_font(kHugeFontPointSize), true);
+        y += static_cast<int>(std::lround(48 * content_scale));
+
+        // 分隔线。
+        const int divider_w = static_cast<int>(std::lround((box.w - 80) * 1.0));
+        fill_rect(SDL_Rect{box.x + 40, y, std::max(1, divider_w), 2},
+                  tinted(color(kColorPanelBorder), line_alpha(1)));
+        y += static_cast<int>(std::lround(18 * content_scale));
+
+        draw_text_centered(
+            cx, y, "个人贡献  " + std::to_string(result.personal_contribution),
+            tinted(color(kColorText), line_alpha(2)),
+            scaled_font(kTitleFontPointSize), true);
+        y += static_cast<int>(std::lround(36 * content_scale));
+
+        const double seconds = static_cast<double>(result.duration_ms) / 1000.0;
+        char sec_buf[32] = {0};
+        std::snprintf(sec_buf, sizeof(sec_buf), "战斗时长  %.2f 秒", seconds);
+        draw_text_centered(cx, y, std::string(sec_buf),
+                           tinted(color(kColorText), line_alpha(3)),
+                           scaled_font(kDefaultFontPointSize), true);
+        y += static_cast<int>(std::lround(30 * content_scale));
+
+        draw_text_centered(cx, y, "奖励已发放 · 结果已同步存档",
+                           tinted(color(kColorHpForeground), line_alpha(4)),
+                           scaled_font(kSmallFontPointSize), true);
+    }
+
     void rect_px_draw(int x, int y, int w, int h, SDL_Color fg) {
         fill_rect(SDL_Rect{x, y, w, h}, fg);
     }
@@ -1138,7 +1317,7 @@ fw::Result<void> SdlRenderer::init(const RendererConfig& config) {
                               std::string("SDL_ttf 初始化失败: ") + TTF_GetError());
     }
 
-    const Uint32 window_flags = SDL_WINDOW_SHOWN;
+    const Uint32 window_flags = config.offscreen ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN;
     impl_->window = SDL_CreateWindow("War Realm Client", SDL_WINDOWPOS_CENTERED,
                                      SDL_WINDOWPOS_CENTERED, config.width, config.height,
                                      window_flags);
@@ -1146,10 +1325,12 @@ fw::Result<void> SdlRenderer::init(const RendererConfig& config) {
         return fw::make_error(fw::ErrorCode::Internal,
                               std::string("SDL 窗口创建失败: ") + SDL_GetError());
     }
-    Uint32 renderer_flags = SDL_RENDERER_ACCELERATED;
-    if (config.vsync) renderer_flags |= SDL_RENDERER_PRESENTVSYNC;
+    // 离屏模式强制软件渲染，保证 RenderReadPixels 在任何环境都能拿到像素。
+    Uint32 renderer_flags = config.offscreen ? SDL_RENDERER_SOFTWARE
+                                             : SDL_RENDERER_ACCELERATED;
+    if (config.vsync && !config.offscreen) renderer_flags |= SDL_RENDERER_PRESENTVSYNC;
     impl_->renderer = SDL_CreateRenderer(impl_->window, -1, renderer_flags);
-    if (impl_->renderer == nullptr) {
+    if (impl_->renderer == nullptr && !config.offscreen) {
         impl_->renderer = SDL_CreateRenderer(impl_->window, -1, SDL_RENDERER_SOFTWARE);
     }
     if (impl_->renderer == nullptr) {
@@ -1162,7 +1343,9 @@ fw::Result<void> SdlRenderer::init(const RendererConfig& config) {
     impl_->font = TTF_OpenFont(config.font_path.c_str(), kDefaultFontPointSize);
     impl_->small_font = TTF_OpenFont(config.font_path.c_str(), kSmallFontPointSize);
     impl_->title_font = TTF_OpenFont(config.font_path.c_str(), kTitleFontPointSize);
-    if (impl_->font == nullptr || impl_->small_font == nullptr || impl_->title_font == nullptr) {
+    impl_->huge_font = TTF_OpenFont(config.font_path.c_str(), kHugeFontPointSize);
+    if (impl_->font == nullptr || impl_->small_font == nullptr || impl_->title_font == nullptr ||
+        impl_->huge_font == nullptr) {
         return fw::make_error(fw::ErrorCode::Internal,
                               std::string("字体加载失败: ") + TTF_GetError());
     }
@@ -1185,7 +1368,8 @@ fw::Result<void> SdlRenderer::render(const WorldState& world, const Camera& came
     SDL_RenderClear(impl_->renderer);
     impl_->draw_terrain(camera);
 
-    const auto now = std::chrono::steady_clock::now();
+    const auto now = impl_->has_animation_override ? impl_->animation_override
+                                                   : std::chrono::steady_clock::now();
     std::vector<DrawItem> items;
     impl_->collect_buildings(camera, items);
     impl_->collect_decorations(camera, items);
@@ -1197,7 +1381,40 @@ fw::Result<void> SdlRenderer::render(const WorldState& world, const Camera& came
     impl_->draw_fireflies(camera, now);
     impl_->draw_effects(world, camera, now);
     impl_->draw_hud(world, camera, ui);
+    impl_->draw_war_result(ui, now);
     SDL_RenderPresent(impl_->renderer);
+    return {};
+}
+
+void SdlRenderer::override_animation_now(std::chrono::steady_clock::time_point now) {
+    impl_->has_animation_override = true;
+    impl_->animation_override = now;
+}
+
+void SdlRenderer::clear_animation_override() {
+    impl_->has_animation_override = false;
+}
+
+fw::Result<void> SdlRenderer::save_ppm(const std::string& path) const {
+    if (!impl_->ready) return fw::make_error(fw::ErrorCode::Internal, "SDL 渲染器未初始化");
+    const int w = impl_->width;
+    const int h = impl_->height;
+    // SDL_RenderReadPixels 读取渲染目标为 RGB24（3 字节/像素，行紧密排列）。
+    std::vector<unsigned char> pixels(
+        static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 3u);
+    if (SDL_RenderReadPixels(impl_->renderer, nullptr, SDL_PIXELFORMAT_RGB24,
+                             pixels.data(), w * 3) != 0) {
+        return fw::make_error(fw::ErrorCode::Internal,
+                              std::string("读取像素失败: ") + SDL_GetError());
+    }
+    std::FILE* fp = std::fopen(path.c_str(), "wb");
+    if (fp == nullptr) {
+        return fw::make_error(fw::ErrorCode::Internal, "无法写入截图文件: " + path);
+    }
+    // PPM P6：头部 + 自下而上的 RGB 像素（SDL 原点在左上，PPM 亦左上，直接写）。
+    std::fprintf(fp, "P6\n%d %d\n255\n", w, h);
+    std::fwrite(pixels.data(), 1, pixels.size(), fp);
+    std::fclose(fp);
     return {};
 }
 
