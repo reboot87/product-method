@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "id": 2001,
+      "name": "青铜剑",
+      "slot": "weapon",
+      "quality": "white",
+      "requiredLevel": 1,
+      "baseStats": { "phys_attack": 12 }
+    },
+    {
+      "id": 2002,
+      "name": "皮甲",
+      "slot": "armor",
+      "quality": "blue",
+      "requiredLevel": 1,
+      "baseStats": { "phys_defense": 8, "max_hp": 40 }
+    },
+    {
+      "id": 2003,
+      "name": "玄铁头盔",
+      "slot": "helmet",
+      "quality": "yellow",
+      "requiredLevel": 5,
+      "baseStats": { "phys_defense": 14, "max_hp": 70 }
+    }
+  ]
+}

@@ -7,10 +7,18 @@
 //   * 每个逻辑帧按 速度/tick率 的步长朝目标推进，逐帧产生中间位置，
 //     绝不在收到请求时一步到位——这是"看得到走路过程"的权威保证；
 //   * 到达目标后停止推进并标记 arrived，调用方据此落库一次（避免每帧写库）；
-//   * 纯逻辑：无 socket、无 SQLite，逻辑帧单线程访问，可确定性单测。
+//   * 纯逻辑：无 socket、无 SQLite，可确定性单测。
+//
+// 线程安全（重要）：
+//   推进/设置目标在逻辑帧线程执行，但【移除实体】发生在会话的 I/O 线程
+//   （断线回调）。两者并发操作同一个 std::unordered_map 会构成数据竞争：
+//   advance() 遍历时并发 erase 会破坏桶链表，表现为随机的段错误。
+//   因此本类的可变状态统一由 mutex_ 保护。
 
 #include <cstddef>
 #include <cstdint>
+#include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -35,7 +43,9 @@ struct MovementStep {
     bool arrived{false};  // 本帧恰好到达目标。
 };
 
-// 移动推进器。所有方法在逻辑帧线程调用，无需加锁。
+// 移动推进器。
+//
+// 逻辑帧线程负责推进与设置目标，断线回调线程负责移除实体——所有访问都持锁。
 class MovementSystem {
 public:
     // speed_per_second: 世界单位/秒；ticks_per_second: 逻辑帧率。
@@ -55,8 +65,12 @@ public:
     // 移除实体（断线）。
     void remove(std::uint64_t entity_id);
 
-    const MovementState* find(std::uint64_t entity_id) const;
-    std::size_t size() const noexcept { return states_.size(); }
+    // 查询实体状态。
+    //
+    // 返回【副本】而不是指针：断线线程可能在本调用之后立刻移除该实体，
+    // 返回的指针会悬垂。MovementState 只有几个标量，复制成本可忽略。
+    std::optional<MovementState> find(std::uint64_t entity_id) const;
+    std::size_t size() const noexcept;
     double speed_per_second() const noexcept { return speed_per_second_; }
 
 private:
@@ -65,6 +79,7 @@ private:
     double speed_per_second_;
     std::uint32_t ticks_per_second_;
     std::unordered_map<std::uint64_t, MovementState> states_;
+    mutable std::mutex mutex_;
 };
 
 } // namespace game::server

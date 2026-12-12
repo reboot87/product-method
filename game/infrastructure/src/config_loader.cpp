@@ -463,6 +463,117 @@ Result<game::domain::QuestStateMachine> loadQuestTable(const std::string& filePa
     return machine;
 }
 
+Result<std::vector<game::domain::EquipmentTemplate>> loadItemTemplates(
+    const std::string& filePath) {
+    auto root = readJsonFile(filePath);
+    if (!root.ok()) {
+        return root.error();
+    }
+    const Json& json = root.value();
+    if (!json.has("items") || !json.at("items").is_array()) {
+        return make_error(ErrorCode::ProtocolError, "items 配置缺少 items 数组");
+    }
+    std::vector<game::domain::EquipmentTemplate> templates;
+    for (const auto& entry : json.at("items").as_array()) {
+        const std::string context = "装备模板";
+        auto id = requireInt(entry, "id", context);
+        if (!id.ok()) return id.error();
+        auto name = requireString(entry, "name", context);
+        if (!name.ok()) return name.error();
+        auto slotText = requireString(entry, "slot", context);
+        if (!slotText.ok()) return slotText.error();
+        auto qualityText = requireString(entry, "quality", context);
+        if (!qualityText.ok()) return qualityText.error();
+
+        game::domain::EquipmentTemplate templ;
+        templ.id = static_cast<game::domain::TemplateId>(id.value());
+        templ.name = name.value();
+        const auto slot = game::domain::equipmentSlotFromName(slotText.value());
+        const auto quality = game::domain::qualityFromName(qualityText.value());
+        if (!slot.has_value() || !quality.has_value()) {
+            return make_error(ErrorCode::ProtocolError,
+                              context + " 非法 slot/quality: " + name.value());
+        }
+        templ.slot = *slot;
+        templ.quality = *quality;
+        if (entry.has("requiredLevel")) templ.requiredLevel = entry.at("requiredLevel").as_int();
+        if (entry.has("baseStats") && entry.at("baseStats").is_object()) {
+            templ.baseStats = parseAttributeSet(entry.at("baseStats"));
+        }
+        if (entry.has("setId")) templ.setId = entry.at("setId").as_int();
+        templates.push_back(std::move(templ));
+    }
+    if (templates.empty()) {
+        return make_error(ErrorCode::ProtocolError, "items 配置为空：掉落与任务奖励无模板可用");
+    }
+    return templates;
+}
+
+Result<game::domain::MonsterTable> loadMonsterTable(const std::string& filePath) {
+    auto root = readJsonFile(filePath);
+    if (!root.ok()) {
+        return root.error();
+    }
+    const Json& json = root.value();
+    if (!json.has("monsters") || !json.at("monsters").is_array()) {
+        return make_error(ErrorCode::ProtocolError, "monsters 配置缺少 monsters 数组");
+    }
+    game::domain::MonsterTable table;
+    for (const auto& entry : json.at("monsters").as_array()) {
+        const std::string context = "怪物配置";
+        auto id = requireInt(entry, "id", context);
+        if (!id.ok()) return id.error();
+        auto name = requireString(entry, "name", context);
+        if (!name.ok()) return name.error();
+
+        game::domain::MonsterTemplate monster;
+        monster.id = static_cast<game::domain::MonsterId>(id.value());
+        monster.name = name.value();
+        if (entry.has("level")) monster.level = entry.at("level").as_int();
+        if (entry.has("maxHp")) monster.max_hp = entry.at("maxHp").as_int();
+        if (entry.has("attack")) monster.attack = entry.at("attack").as_int();
+        if (entry.has("defense")) monster.defense = entry.at("defense").as_int();
+        if (entry.has("experienceReward")) {
+            monster.experience_reward = entry.at("experienceReward").as_int();
+        }
+        if (entry.has("silverReward")) monster.silver_reward = entry.at("silverReward").as_int();
+        if (entry.has("aggroRadius")) monster.aggro_radius = entry.at("aggroRadius").as_int();
+        if (entry.has("attackRange")) monster.attack_range = entry.at("attackRange").as_int();
+        if (entry.has("attackCooldownMs")) {
+            monster.attack_cooldown_ms = entry.at("attackCooldownMs").as_int();
+        }
+        if (entry.has("moveTilesPerTick")) {
+            monster.move_tiles_per_tick = entry.at("moveTilesPerTick").as_int();
+        }
+        if (entry.has("patrolRadius")) monster.patrol_radius = entry.at("patrolRadius").as_int();
+
+        if (entry.has("drops") && entry.at("drops").is_array()) {
+            for (const auto& dropNode : entry.at("drops").as_array()) {
+                auto itemTemplate = requireInt(dropNode, "itemTemplate", "掉落表");
+                if (!itemTemplate.ok()) return itemTemplate.error();
+                game::domain::DropEntry drop;
+                drop.item_template = static_cast<game::domain::TemplateId>(itemTemplate.value());
+                if (dropNode.has("minQuantity")) drop.min_quantity = dropNode.at("minQuantity").as_int();
+                if (dropNode.has("maxQuantity")) drop.max_quantity = dropNode.at("maxQuantity").as_int();
+                if (dropNode.has("weight")) drop.weight = dropNode.at("weight").as_int();
+                if (dropNode.has("chancePerMille")) {
+                    drop.chance_per_mille = dropNode.at("chancePerMille").as_int();
+                }
+                monster.drops.push_back(drop);
+            }
+        }
+        if (monster.max_hp <= 0 || monster.attack < 0) {
+            return make_error(ErrorCode::ProtocolError,
+                              "怪物 " + monster.name + " 的 maxHp/attack 非法");
+        }
+        table.monsters.push_back(std::move(monster));
+    }
+    if (table.monsters.empty()) {
+        return make_error(ErrorCode::ProtocolError, "monsters 配置为空");
+    }
+    return table;
+}
+
 bool validateConfig(const GameConfig& config, std::string* error) {
     // 职业初始技能必须存在。
     for (const auto& classConfig : config.classes.all()) {
@@ -495,6 +606,26 @@ bool validateConfig(const GameConfig& config, std::string* error) {
                          std::to_string(templateDef.setId) + " 不存在";
             }
             return false;
+        }
+    }
+
+    // 怪物掉落表引用的装备模板必须存在（否则击杀掉落无法拾取）。
+    for (const auto& monster : config.monsters.monsters) {
+        for (const auto& drop : monster.drops) {
+            bool found = false;
+            for (const auto& templ : config.itemTemplates) {
+                if (templ.id == drop.item_template) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                if (error != nullptr) {
+                    *error = "怪物 " + monster.name + " 掉落引用了不存在的装备模板 " +
+                             std::to_string(drop.item_template);
+                }
+                return false;
+            }
         }
     }
 
@@ -562,6 +693,18 @@ Result<GameConfig> loadGameConfig(const std::string& configDirectory) {
         return quests.error();
     }
     config.quests = quests.value();
+
+    auto items = loadItemTemplates(configDirectory + "/items.json");
+    if (!items.ok()) {
+        return items.error();
+    }
+    config.itemTemplates = items.value();
+
+    auto monsters = loadMonsterTable(configDirectory + "/monsters.json");
+    if (!monsters.ok()) {
+        return monsters.error();
+    }
+    config.monsters = monsters.value();
 
     std::string error;
     if (!validateConfig(config, &error)) {

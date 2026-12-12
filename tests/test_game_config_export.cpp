@@ -51,11 +51,19 @@ std::string writeTempFile(const std::string& fileName, const std::string& conten
 
 } // namespace
 
-TEST(export_lists_all_seven_tables) {
+TEST(export_lists_all_nine_tables) {
     const auto& files = configTableFiles();
-    ASSERT_EQ(files.size(), 7u);
+    ASSERT_EQ(files.size(), 9u);
     ASSERT_EQ(files[0], std::string("classes.json"));
-    ASSERT_EQ(files[6], std::string("war.json"));
+    // 新增 items.json（装备模板）与 monsters.json（怪物 AI/掉落）。
+    bool has_items = false;
+    bool has_monsters = false;
+    for (const auto& file : files) {
+        if (file == "items.json") has_items = true;
+        if (file == "monsters.json") has_monsters = true;
+    }
+    ASSERT_TRUE(has_items);
+    ASSERT_TRUE(has_monsters);
 }
 
 TEST(export_succeeds_on_real_config) {

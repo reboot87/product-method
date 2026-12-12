@@ -3,7 +3,7 @@
   "maxRefine": 10,
   "refinePerMille": 50,
   "starUpgrades": [
-    { "fromStar": 1,  "silverCost": 1000,   "materialCost": 1, "successPerMille": 1000 },
+    { "fromStar": 1,  "silverCost": 10,     "materialCost": 1, "successPerMille": 1000 },
     { "fromStar": 2,  "silverCost": 2000,   "materialCost": 2, "successPerMille": 1000 },
     { "fromStar": 3,  "silverCost": 5000,   "materialCost": 3, "successPerMille": 950 },
     { "fromStar": 4,  "silverCost": 10000,  "materialCost": 4, "successPerMille": 900 },

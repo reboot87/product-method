@@ -92,6 +92,12 @@ enum class MessageType : std::uint16_t {
     // ---- 批量同步（500 人同屏的消息合并，方案 6.2）----
     // 追加在枚举末尾，避免改变已有消息类型的数值编号（协议兼容性）。
     MoveSnapshot,
+
+    // ---- 怪物与掉落（M5 玩法闭环）----
+    // 追加在 MoveSnapshot 之后，保持既有编号不变。
+    EntitySnapshot,       // 权威怪物/掉落实体快照
+    CombatKillReward,     // 击杀奖励（经验/银两/等级）
+    PlayerDead,           // 玩家死亡/复活计时
 };
 
 // 枚举的流式输出：便于日志、测试断言与协议调试。

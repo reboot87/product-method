@@ -10,6 +10,7 @@ AoiBroadcaster::AoiBroadcaster(AoiBroadcastConfig config)
       grid_(config.cell_size, config.columns, config.rows) {}
 
 bool AoiBroadcaster::add_receiver(std::uint64_t entity_id, int x, int y) {
+    std::lock_guard<std::mutex> lock(mutex_);
     if (receivers_.find(entity_id) != receivers_.end()) {
         return false;
     }
@@ -21,6 +22,7 @@ bool AoiBroadcaster::add_receiver(std::uint64_t entity_id, int x, int y) {
 }
 
 bool AoiBroadcaster::remove_receiver(std::uint64_t entity_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = receivers_.find(entity_id);
     if (it == receivers_.end()) {
         return false;
@@ -31,6 +33,7 @@ bool AoiBroadcaster::remove_receiver(std::uint64_t entity_id) {
 }
 
 bool AoiBroadcaster::move_receiver(std::uint64_t entity_id, int x, int y) {
+    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = receivers_.find(entity_id);
     if (it == receivers_.end()) {
         return false;
@@ -44,20 +47,26 @@ bool AoiBroadcaster::move_receiver(std::uint64_t entity_id, int x, int y) {
 }
 
 bool AoiBroadcaster::has_receiver(std::uint64_t entity_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
     return receivers_.find(entity_id) != receivers_.end();
 }
 
 std::size_t AoiBroadcaster::receiver_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
     return receivers_.size();
 }
 
 std::size_t AoiBroadcaster::grid_entity_count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
     return grid_.entityCount();
 }
 
 std::vector<std::uint64_t> AoiBroadcaster::broadcast_targets(
     const AoiBroadcastRequest& request) {
     std::vector<std::uint64_t> targets;
+    // 整段持锁：网格查询与接收者表必须来自同一份一致快照，
+    // 否则并发移除接收者时可能读到已失效的实体。
+    std::lock_guard<std::mutex> lock(mutex_);
     const auto source = receivers_.find(request.source_id);
     if (source == receivers_.end()) {
         return targets;
@@ -74,7 +83,7 @@ std::vector<std::uint64_t> AoiBroadcaster::broadcast_targets(
             // 源实体自己不需要收到「自己移动了」的广播。
             continue;
         }
-        if (!has_receiver(entity_id)) {
+        if (receivers_.find(entity_id) == receivers_.end()) {
             continue;
         }
         if (targets.size() >= config_.max_broadcasts_per_tick) {
@@ -92,6 +101,7 @@ std::vector<std::uint64_t> AoiBroadcaster::newly_visible(
     std::uint64_t receiver_id,
     const std::unordered_map<std::uint64_t, std::uint64_t>& seen) {
     std::vector<std::uint64_t> result;
+    std::lock_guard<std::mutex> lock(mutex_);
     const auto receiver = receivers_.find(receiver_id);
     if (receiver == receivers_.end()) {
         return result;

@@ -10,13 +10,22 @@
 //   3. 消息合并：同一 tick 内多事件打包，减少帧数与带宽。
 //
 // 关键设计：
-//   * 广播在逻辑帧线程执行，单线程，无锁；
+//   * 广播在逻辑帧线程执行；
 //   * 实体位置是权威数据（服务端结算），客户端只发意图；
 //   * 每次广播只遍历「接收者的可见集合」，复杂度 O(接收者数 × 视野内实体数)，
 //     与场景总实体数无关——这是 500 人同屏能成立的关键。
+//
+// 线程安全（重要）：
+//   逻辑帧线程负责 add/move/broadcast，但【移除接收者】发生在会话的 I/O
+//   线程（断线回调）。两者并发访问同一个 std::unordered_map 会构成数据竞争：
+//   插入/erase 与 find 并发时桶链表可能被破坏，表现为随机的段错误。
+//   因此本类的所有可变状态统一由 mutex_ 保护。
+//   锁的粒度是「一次操作」，临界区只包含 O(可见实体数) 的纯内存读写，
+//   不含任何 IO，实测对 tick P99 无影响（见 docs/CAPACITY.md）。
 
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -101,6 +110,8 @@ private:
     game::domain::AoiGrid grid_;
     // 接收者位置。
     std::unordered_map<std::uint64_t, AoiEntityState> receivers_;
+    // 保护 grid_ 与 receivers_：逻辑帧线程与断线回调线程并发访问。
+    mutable std::mutex mutex_;
 };
 
 } // namespace game::server

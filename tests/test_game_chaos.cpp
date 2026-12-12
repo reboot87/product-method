@@ -12,9 +12,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
 #include <thread>
@@ -116,6 +118,82 @@ struct FaultConfig {
     std::chrono::milliseconds warmup{0};
 };
 
+// 延迟投递器：单条工作线程按到期时间投递消息。
+//
+// 为什么不能"每条消息开一个 detached 线程"：
+// on_push 捕获的是 GameSession 的裸指针（[this]{ on_message(...) }），
+// detached 线程会在会话销毁之后才触发回调 —— 那就是 use-after-free，
+// 表现为进程被 SIGSEGV 杀掉（而不是断言失败）。
+// 之前消息量小、注入延迟短，回调恰好落在会话仍存活的时间窗内，问题被掩盖；
+// 引入实体快照等高频消息后，延迟窗口内的待投递消息显著变多，
+// 崩溃就变成了稳定复现。
+//
+// 这里改成"可 join 的工作线程 + 到期队列"：
+//   * 析构时置停止标记并 join，保证不会有回调越过会话生命周期；
+//   * 停止时丢弃尚未投递的消息（会话即将销毁，投递它们必然 use-after-free）；
+//   * 顺带避免了"每条消息一个线程"的线程数爆炸。
+class DelayedDeliverer {
+public:
+    DelayedDeliverer() : worker_([this] { run(); }) {}
+
+    ~DelayedDeliverer() { stop(); }
+
+    void post(fw::SessionMessage message, std::chrono::milliseconds delay,
+              std::function<void(fw::SessionMessage)> sink) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopping_) return;
+            queue_.push_back(Pending{std::chrono::steady_clock::now() + delay,
+                                      std::move(message), std::move(sink)});
+        }
+        cv_.notify_one();
+    }
+
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopping_) return;
+            stopping_ = true;
+        }
+        cv_.notify_all();
+        if (worker_.joinable()) worker_.join();
+    }
+
+private:
+    struct Pending {
+        std::chrono::steady_clock::time_point due;
+        fw::SessionMessage message;
+        std::function<void(fw::SessionMessage)> sink;
+    };
+
+    void run() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (!stopping_) {
+            if (queue_.empty()) {
+                cv_.wait(lock);
+                continue;
+            }
+            const auto due = queue_.front().due;
+            if (std::chrono::steady_clock::now() < due) {
+                cv_.wait_until(lock, due);
+                continue;
+            }
+            Pending pending = std::move(queue_.front());
+            queue_.erase(queue_.begin());
+            lock.unlock();
+            pending.sink(std::move(pending.message));
+            lock.lock();
+        }
+        // 停止中：丢弃剩余待投递消息（会话即将销毁，再投递就是 use-after-free）。
+    }
+
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    std::vector<Pending> queue_;
+    bool stopping_{false};
+    std::thread worker_;
+};
+
 // 故障会话包装器：委托真实 TCP 会话，在收发路径注入丢包/延迟/断线。
 class FaultSession final : public fw::ISession {
 public:
@@ -129,7 +207,7 @@ public:
 
     fw::Result<void> connect(std::string_view endpoint, PushHandler on_push,
                              CloseHandler on_close) override {
-        // 在 push 回调里注入丢包与延迟：延迟用独立线程投递，
+        // 在 push 回调里注入丢包与延迟：延迟交给投递器线程，
         // 不影响 I/O 线程（回调只做轻量分发）。
         auto wrapped_push = [this, on_push](fw::SessionMessage message) {
             if (config_.force_disconnect != nullptr &&
@@ -141,12 +219,9 @@ public:
                 if (value < config_.drop_ratio) return;
             }
             if (past_warmup() && config_.delay.count() > 0) {
-                std::thread([on_push, message, delay = config_.delay] {
-                    std::this_thread::sleep_for(delay);
-                    on_push(message);
-                }).detach();
+                deliverer_.post(std::move(message), config_.delay, on_push);
             } else {
-                on_push(message);
+                on_push(std::move(message));
             }
         };
         return inner_->connect(endpoint, std::move(wrapped_push), std::move(on_close));
@@ -168,6 +243,10 @@ public:
     bool connected() const noexcept override { return inner_->connected(); }
 
 private:
+    // 成员顺序保证投递器先于 inner_ 停止：投递器析构时 join 工作线程，
+    // 而此时 FaultSession 仍由 GameSession 持有，
+    // GameSession 的 inbox_/mutex_ 也尚未析构，回调依然安全。
+    DelayedDeliverer deliverer_;
     std::unique_ptr<fw::ISession> inner_;
     FaultConfig config_;
     std::chrono::steady_clock::time_point warmup_until_;

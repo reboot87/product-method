@@ -166,6 +166,13 @@ inline constexpr unsigned char kColorFountainStone[] = {156, 160, 150, 255};
 inline constexpr unsigned char kColorFirefly[] = {224, 246, 132, 220};
 inline constexpr unsigned char kColorAmbientTint[] = {168, 168, 156, 230};
 
+// 权威怪物与掉落物配色（与纯视觉装饰严格区分）。
+inline constexpr unsigned char kColorMonsterBody[] = {176, 58, 62, 255};
+inline constexpr unsigned char kColorMonsterDark[] = {108, 32, 38, 255};
+inline constexpr unsigned char kColorMonsterEye[] = {255, 226, 120, 255};
+inline constexpr unsigned char kColorDropGlow[] = {255, 220, 96, 150};
+inline constexpr unsigned char kColorDropCore[] = {255, 240, 180, 255};
+
 // ---- 移动预测与插值 ----
 // 世界坐标单位与服务端 schema 的 target_x/target_y 一致，渲染时再乘 kDefaultTilePixels。
 // 必须与服务端 kDefaultMoveSpeedPerSecond 一致：客户端本地预测以同样速度

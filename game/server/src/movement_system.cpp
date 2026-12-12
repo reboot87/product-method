@@ -25,6 +25,7 @@ double MovementSystem::step_distance() const noexcept {
 }
 
 void MovementSystem::place(std::uint64_t entity_id, double x, double y) {
+    std::lock_guard<std::mutex> lock(mutex_);
     MovementState& state = states_[entity_id];
     state.x = x;
     state.y = y;
@@ -34,6 +35,7 @@ void MovementSystem::place(std::uint64_t entity_id, double x, double y) {
 }
 
 bool MovementSystem::set_target(std::uint64_t entity_id, double target_x, double target_y) {
+    std::lock_guard<std::mutex> lock(mutex_);
     auto it = states_.find(entity_id);
     if (it == states_.end()) return false;
     MovementState& state = it->second;
@@ -51,6 +53,7 @@ bool MovementSystem::set_target(std::uint64_t entity_id, double target_x, double
 
 std::vector<MovementStep> MovementSystem::advance() {
     std::vector<MovementStep> steps;
+    std::lock_guard<std::mutex> lock(mutex_);
     if (states_.empty()) return steps;
 
     // 用 map 中转，保证返回顺序按 entity_id 升序（确定性、可复现）。
@@ -89,11 +92,21 @@ std::vector<MovementStep> MovementSystem::advance() {
     return steps;
 }
 
-void MovementSystem::remove(std::uint64_t entity_id) { states_.erase(entity_id); }
+void MovementSystem::remove(std::uint64_t entity_id) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    states_.erase(entity_id);
+}
 
-const MovementState* MovementSystem::find(std::uint64_t entity_id) const {
+std::optional<MovementState> MovementSystem::find(std::uint64_t entity_id) const {
+    std::lock_guard<std::mutex> lock(mutex_);
     const auto it = states_.find(entity_id);
-    return it == states_.end() ? nullptr : &it->second;
+    if (it == states_.end()) return std::nullopt;
+    return it->second;
+}
+
+std::size_t MovementSystem::size() const noexcept {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return states_.size();
 }
 
 } // namespace game::server

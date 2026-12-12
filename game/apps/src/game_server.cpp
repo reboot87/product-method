@@ -115,9 +115,12 @@ fw::Result<void> GameServer::start() {
         }
     });
 
-    // 4a) 逐帧推进：权威位置按 tick 前进，产生连续中间位置并广播。
-    tick_loop_.set_tick_action(
-        [this](TickLoop::TickContext& ctx) { advance_movements(ctx); });
+    // 4a) 逐帧推进：权威位置按 tick 前进，产生连续中间位置并广播；
+    //     同时推进怪物 AI（巡逻/追击/攻击/重生），由配置驱动。
+    tick_loop_.set_tick_action([this](TickLoop::TickContext& ctx) {
+        advance_movements(ctx);
+        advance_monsters(ctx);
+    });
 
     // 4b) 帧末观测：记录 tick 处理延迟（方案 6.1 的 P99 < 16.6ms 指标），
     // 刷新瞬时仪表，并在广播完成后统一断开本帧违规会话。
@@ -205,8 +208,8 @@ fw::Result<void> GameServer::start() {
             if (sessions_.find(session_id, &info) && info.player_id != 0) {
                 // 角色离开场景：移出 AOI、停止推进、落库当前位置。
                 aoi_.remove_receiver(info.player_id);
-                if (const MovementState* state = movements_.find(info.player_id);
-                    state != nullptr) {
+                if (const auto state = movements_.find(info.player_id);
+                    state.has_value()) {
                     persist_position(info.player_id, state->x, state->y);
                 }
                 movements_.remove(info.player_id);
@@ -343,10 +346,12 @@ void GameServer::install_gameplay() {
     tables.progression = &game_config_.progression;
     tables.combat = &game_config_.combat;
     tables.equipment = &game_config_.equipment;
-    tables.equipment_templates = &game_config_.equipmentTemplates;
+    // 装备模板来自 items.json（此前 equipmentTemplates 从未加载，掉落拾取链路因此断开）。
+    tables.equipment_templates = &game_config_.itemTemplates;
     tables.sets = &game_config_.sets;
     tables.war = &game_config_.war;
     tables.war_objectives = &game_config_.warObjectives;
+    tables.monsters = &game_config_.monsters;
     gameplay_ = std::make_unique<game::application::GameplayUseCases>(tables, *gameplay_rng_);
     gameplay_->seed_world();
     // 国战计时起点：服务端世界初始化时刻，供 war.result 的 duration_ms 使用。
@@ -370,6 +375,17 @@ void GameServer::emit_notifications(game::server::DispatchContext& ctx,
                 ctx.reply(notification.type, notification.payload);
             } else {
                 ctx.broadcast_to(target_session, notification.type, notification.payload);
+            }
+            continue;
+        }
+
+        if (!notification.recipients.empty()) {
+            // 显式收件人：按实体可见范围投递（500 人同屏时避免全体广播）。
+            for (const auto recipient : notification.recipients) {
+                std::uint64_t target_session = 0;
+                if (sessions_.find_session_by_player(recipient, &target_session)) {
+                    ctx.broadcast_to(target_session, notification.type, notification.payload);
+                }
             }
             continue;
         }
@@ -432,6 +448,10 @@ void GameServer::push_login_snapshots(game::server::DispatchContext& ctx,
     scores["phase"] = fw::Json(std::string(game::application::kPhaseBattle));
     scores["tick"] = fw::Json(static_cast<double>(ctx.tick()));
     ctx.push("war.score_snapshot", std::move(scores));
+
+    // 权威怪物/掉落实体快照：登录后立即能看见并击杀怪物（M5 前置）。
+    const auto entity_snapshot = gameplay_->entity_snapshot_for(record.player_id);
+    ctx.push(entity_snapshot.type, entity_snapshot.payload);
 }
 
 void GameServer::persist_player(const PlayerRecord& record) {
@@ -527,6 +547,15 @@ void GameServer::bindHandlers() {
             auto& runtime = gameplay_->state().runtimes[record.player_id];
             runtime.mp = game::application::kDefaultMaxMp;
             runtime.max_mp = game::application::kDefaultMaxMp;
+            // 玩家 HP 取职业基础 MaxHp；怪物 AI 攻击据此扣减。
+            runtime.max_hp = game_config_.classes.attributesAt(
+                                 static_cast<game::domain::ClassId>(record.class_id),
+                                 record.level)
+                                 .get(game::domain::StatType::MaxHp);
+            if (runtime.max_hp <= 0) runtime.max_hp = game::application::kDefaultMaxMp;
+            // 重登不丢：HP 满血恢复（存档不含当前 HP，属短周期运行时数据）。
+            runtime.hp = runtime.max_hp;
+            runtime.respawn_tick = 0;
             runtime.nation = game::domain::Nation::Wei;
 
             // 审计：登录是安全事件，必须留痕。
@@ -572,8 +601,8 @@ void GameServer::bindHandlers() {
 
             if (!movements_.set_target(ctx.player_id(), target_x, target_y)) {
                 // 目标与当前点重合：无需广播中间位置，但仍回一帧确认。
-                const MovementState* state = movements_.find(ctx.player_id());
-                if (state == nullptr) {
+                const auto state = movements_.find(ctx.player_id());
+                if (!state.has_value()) {
                     *outcome = DispatchOutcome::Rejected;
                     return;
                 }
@@ -587,7 +616,11 @@ void GameServer::bindHandlers() {
                 return;
             }
 
-            const MovementState* state = movements_.find(ctx.player_id());
+            const auto state = movements_.find(ctx.player_id());
+            if (!state.has_value()) {
+                *outcome = DispatchOutcome::Rejected;
+                return;
+            }
             fw::Json ack = fw::Json::Object{};
             ack["entity_id"] = fw::Json(static_cast<double>(ctx.player_id()));
             ack["x"] = fw::Json(state->x);
@@ -907,6 +940,87 @@ void appendToSnapshot(SessionSnapshot& snapshot, const MovementStep& step) {
 }
 
 } // namespace
+
+void GameServer::emit_tick_notifications(
+    TickLoop::TickContext& ctx,
+    const std::vector<game::application::Notification>& notifications) {
+    for (const auto& notification : notifications) {
+        if (notification.target_player != 0) {
+            std::uint64_t session_id = 0;
+            if (!sessions_.find_session_by_player(notification.target_player, &session_id)) {
+                continue;
+            }
+            ctx.send(session_id, notification.type, 0, notification.payload.dump());
+            continue;
+        }
+        if (!notification.recipients.empty()) {
+            // 显式收件人：按实体可见范围投递。序列化一次后复用。
+            const std::string serialized = notification.payload.dump();
+            for (const auto player_id : notification.recipients) {
+                std::uint64_t session_id = 0;
+                if (!sessions_.find_session_by_player(player_id, &session_id)) continue;
+                ctx.send(session_id, notification.type, 0, serialized);
+            }
+            continue;
+        }
+        if (notification.aoi_broadcast) {
+            // 其它 AOI 广播（战斗/任务/国战）发给全体在线玩家。
+            std::vector<std::uint64_t> online;
+            sessions_.authenticated_players(&online);
+            // 序列化一次后复用：500 人同屏下避免 500× Json::dump()。
+            const std::string serialized = notification.payload.dump();
+            for (const auto player_id : online) {
+                std::uint64_t session_id = 0;
+                if (!sessions_.find_session_by_player(player_id, &session_id)) continue;
+                ctx.send(session_id, notification.type, 0, serialized);
+            }
+            continue;
+        }
+        // 定向目标 0 且非 AOI：发给所有在线会话（如全局实体快照兜底）。
+        std::vector<std::uint64_t> online;
+        sessions_.authenticated_players(&online);
+        for (const auto player_id : online) {
+            std::uint64_t session_id = 0;
+            if (!sessions_.find_session_by_player(player_id, &session_id)) continue;
+            ctx.send(session_id, notification.type, 0, notification.payload.dump());
+        }
+    }
+}
+
+void GameServer::advance_monsters(TickLoop::TickContext& ctx) {
+    if (gameplay_ == nullptr) return;
+    // AI/实体快照按固定间隔推进；非推进帧直接返回，避免 500 人下逐帧装配
+    // 观察列表带来的 O(在线数) 开销（此前每帧一次，tick P99 从 2ms 退化到 50ms）。
+    if (ctx.tick() % game::application::kEntitySnapshotIntervalTicks != 0) return;
+
+    // 装配当前在线玩家的权威位置快照。AI 只按位置决定追击/攻击，
+    // 不读等级；位置直接取内存中的 MovementSystem——
+    // 绝不在逻辑帧内做 DB 查询（500 人 × 60 tick/s 会拖垮 tick 并有线程风险）。
+    std::vector<std::uint64_t> online;
+    sessions_.authenticated_players(&online);
+    std::vector<game::domain::PlayerObservation> players;
+    players.reserve(online.size());
+    for (const auto player_id : online) {
+        const auto movement = movements_.find(player_id);
+        if (!movement.has_value()) continue;
+        game::domain::PlayerObservation observation;
+        observation.player_id = player_id;
+        observation.x = static_cast<std::int32_t>(movement->x);
+        observation.y = static_cast<std::int32_t>(movement->y);
+        observation.level = 1;  // AI 不读等级，仅位置参与距离判定。
+        players.push_back(observation);
+    }
+
+    // 预筛能看见怪物的玩家由应用层完成（tick_monsters 内部按轮转批次投递），
+    // 服务端不再重复扫描在线玩家 × 怪物。
+    //
+    // hp_base 仅在运行时 HP 未初始化时兜底；登录时已按职业配置设好 max_hp。
+    const auto outcome = gameplay_->tick_monsters(
+        ctx.tick(), players, static_cast<std::uint64_t>(game::application::kDefaultMaxMp));
+    if (!outcome.notifications.empty()) {
+        emit_tick_notifications(ctx, outcome.notifications);
+    }
+}
 
 void GameServer::advance_movements(TickLoop::TickContext& ctx) {
     const std::vector<MovementStep> steps = movements_.advance();

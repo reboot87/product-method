@@ -374,7 +374,10 @@ SIGTERM 优雅停机）；CI 新增 `docker-image` job 做同类门禁，防止 
 第 1–9 步已全部完成并通过门禁（进度见第 8 节）。当前状态：
 
 - 本机 `ctest` 22/22 全绿（新增 `unit_game_application` 用例组）；CI 覆盖三平台构建 + MinGW + sanitizer + 稳定性门禁，并已增加 Docker 镜像构建与容器冒烟门禁，防止 Dockerfile 回归。
-- 玩法闭环 M1–M4 已按 `docs/GAMEPLAY_LOOP_USE_CASES.md` 落地：新增 `game/application` 用例层，服务端注册施法/拾取/穿脱/升星/任务/聊天/国战 handler，登录下发背包与任务快照，客户端由服务端消息驱动 UI，并补齐进程级端到端测试。当前怪物、掉落与国战目标为演示用的确定性种子世界，完整地图、怪物 AI 与奖励发放仍属后续内容。
+- 玩法闭环 M1–M5 已按 `docs/GAMEPLAY_LOOP_USE_CASES.md` 落地：新增 `game/application` 用例层，服务端注册施法/拾取/穿脱/升星/任务/聊天/国战 handler，登录下发背包与任务快照，客户端由服务端消息驱动 UI，并补齐进程级端到端测试。怪物已升级为配置驱动的确定性 AI（巡逻/追击/攻击/死亡/重生）与掉落表，经验/银两奖励与装备掉落真实结算；`game-m5-chain-visual` 用真实链路跑通「建角→打怪升级→掉装→升星→交任务→重登不丢」并导出 7 张截图（`docs/screenshots/m5_visual/`）。完整地图与服务端权威 A* 寻路仍属后续内容。
+- 500 人同屏的实体同步采用**轮转投递**（观察者按 ID 排序后分批推送，快照只构造一次）：怪物接入后首轮容量门禁曾因「能看见怪物的玩家一次性全收」退化到 tick P99 25ms，经同机基线对照 + 广播阶段按类型计数 + A/B 对照确证后修复，现 P99 稳定 16.6ms。详见 `docs/GAMEPLAY_LOOP_USE_CASES.md` 第 9.2 节。
+- 快照节奏再优化：巡逻点重选加冷却（消除怪物原地抖动）、「有变化」只算位置/血量变化、观察者数不超过单帧预算时无变化按刷新窗口兜底、击杀/拾取用实体集合脏标记强制立刻推送。静止场景下实体快照频率由 20Hz 降到 0.5Hz。详见 `docs/GAMEPLAY_LOOP_USE_CASES.md` 第 9.2.1 节。
+- 修复服务端**跨线程数据竞争**：`AoiBroadcaster` 与 `MovementSystem` 内部是无锁哈希表，而断线回调在会话 I/O 线程上会删除接收者与移动状态，与逻辑帧线程并发操作同一容器 → 偶发段错误。已在 `game/server/` 层加锁，并让 `MovementSystem::find()` 返回副本消除悬垂指针；容量门禁通过率由 5/8 提升到 17/18。详见 `docs/CAPACITY.md` 第 3.2.4 节。
 - 500 人 / 30 分钟容量验收通过（tick P50/P99 = 1/2 ms，广播 P99 = 10 ms，失败帧 0）；实测数据、短时门禁偶发临界波动与未实测边界均如实记录在 `docs/CAPACITY.md`。
 - 镜像 `product-method/game-server:latest` 已在本机构建并实测：`/healthz`、`/readyz` 200，`/metrics` 正常，`game-ops-tool inspect` 通过，SIGTERM 优雅停机 1.03 s / 退出码 0；构建与运行踩坑记录在 `docs/TROUBLESHOOTING.md` 现象 8。
 

@@ -326,6 +326,39 @@ struct SdlRenderer::Impl {
         });
     }
 
+    // 权威怪物：红色兽体 + 耳朵 + 亮眼，和玩家/装饰一眼可区分。
+    SDL_Texture* monster_texture(std::uint32_t template_id) {
+        const std::string key = "monster_" + std::to_string(template_id);
+        return build_texture(key, kDefaultTilePixels, kCharacterPixels,
+                             [template_id](Uint32* px, int w, int h,
+                                           const SDL_PixelFormat* fmt) {
+            circle_px(px, w, h, w / 2, h - 8, 11, color(kColorShadow), fmt, true);
+            const int body_r = 10 + static_cast<int>(template_id % 4) * 2;
+            circle_px(px, w, h, w / 2, h / 2, body_r, color(kColorMonsterDark), fmt, true);
+            circle_px(px, w, h, w / 2, h / 2 - 2, body_r - 3,
+                      color(kColorMonsterBody), fmt, true);
+            // 双耳。
+            rect_px(px, w, h, w / 2 - 9, h / 2 - body_r - 4, 4, 8,
+                    color(kColorMonsterDark), fmt);
+            rect_px(px, w, h, w / 2 + 6, h / 2 - body_r - 4, 4, 8,
+                    color(kColorMonsterDark), fmt);
+            // 双眼。
+            circle_px(px, w, h, w / 2 - 5, h / 2 - 4, 2, color(kColorMonsterEye), fmt, true);
+            circle_px(px, w, h, w / 2 + 5, h / 2 - 4, 2, color(kColorMonsterEye), fmt, true);
+        });
+    }
+
+    // 权威掉落物：金色光晕 + 高亮核心。
+    SDL_Texture* drop_texture() {
+        const std::string key = "drop_loot";
+        return build_texture(key, 18, 18,
+                             [](Uint32* px, int w, int h, const SDL_PixelFormat* fmt) {
+            circle_px(px, w, h, w / 2, h / 2, 8, color(kColorDropGlow), fmt, true);
+            circle_px(px, w, h, w / 2, h / 2, 4, color(kColorGold), fmt, true);
+            circle_px(px, w, h, w / 2 - 1, h / 2 - 1, 2, color(kColorDropCore), fmt, true);
+        });
+    }
+
     // 程序化建筑：地基阴影、砖墙、斜屋顶（带瓦缝）、门窗与烟囱。
     // 三种 style 对应不同屋顶配色；同一 style 永远得到同一像素。
     SDL_Texture* building_texture(int style) {
@@ -747,6 +780,22 @@ struct SdlRenderer::Impl {
         }
     }
 
+    // 权威世界实体（怪物/掉落）：由服务端 entity.snapshot 驱动，
+    // 与本地程序化装饰严格区分——只有这里绘制的才是真实可交互目标。
+    void collect_world_entities(const WorldState& world, const Camera& camera,
+                                std::vector<DrawItem>& items) {
+        for (const WorldEntity& entity : world.world_entities()) {
+            SDL_Texture* texture = entity.kind == 1 ? monster_texture(entity.template_id)
+                                                    : drop_texture();
+            if (texture == nullptr) continue;
+            const double sx = camera.world_to_screen_x(entity.render_x, width);
+            const double sy = camera.world_to_screen_y(entity.render_y, height);
+            const int size = entity.kind == 1 ? kCharacterPixels : 18;
+            items.push_back(DrawItem{texture, sx - size / 2.0, sy - size + 4,
+                                     size, size, entity.render_y});
+        }
+    }
+
     // 本地主角：2 倍尺寸 + 脚下光环 + 头顶"你"标签，单独绘制在全部实体之上，
     // 保证任何场景里都是视觉焦点。这里只做渲染，不触碰任何权威状态。
     void draw_local_player(const WorldState& world, const Camera& camera) {
@@ -812,6 +861,26 @@ struct SdlRenderer::Impl {
             outline_rect(bar, color(kColorOutline));
             draw_text(static_cast<int>(sx) - 12, bar.y - 14,
                       std::to_string(entity.id), color(kColorDim), kSmallFontPointSize);
+        }
+    }
+
+    // 权威怪物血条：按 entity.snapshot 的 hp/max_hp 绘制，掉血即时可见。
+    void draw_world_entity_labels(const WorldState& world, const Camera& camera) {
+        for (const WorldEntity& entity : world.world_entities()) {
+            if (entity.kind != 1 || entity.max_hp <= 0) continue;  // 只给怪物画血条。
+            const double sx = camera.world_to_screen_x(entity.render_x, width);
+            const double sy = camera.world_to_screen_y(entity.render_y, height);
+            const SDL_Rect bar{static_cast<int>(sx) - 16,
+                               static_cast<int>(sy) - kCharacterPixels - 2, 32, 5};
+            fill_rect(bar, color(kColorHpBackground));
+            const double ratio = std::max(0.0, std::min(1.0,
+                static_cast<double>(entity.hp) / static_cast<double>(entity.max_hp)));
+            fill_rect(SDL_Rect{bar.x, bar.y, static_cast<int>(bar.w * ratio), bar.h},
+                      color(kColorHpForeground));
+            outline_rect(bar, color(kColorOutline));
+            draw_text(static_cast<int>(sx) - 14, bar.y - 14,
+                      "怪物 #" + std::to_string(entity.id),
+                      color(kColorHit), kSmallFontPointSize);
         }
     }
 
@@ -1375,8 +1444,10 @@ fw::Result<void> SdlRenderer::render(const WorldState& world, const Camera& came
     impl_->collect_decorations(camera, items);
     impl_->collect_ambient(camera, now, items);
     impl_->collect_entities(world, camera, items);
+    impl_->collect_world_entities(world, camera, items);
     impl_->draw_sorted_items(items);
     impl_->draw_entity_labels(world, camera);
+    impl_->draw_world_entity_labels(world, camera);
     impl_->draw_local_player(world, camera);
     impl_->draw_fireflies(camera, now);
     impl_->draw_effects(world, camera, now);

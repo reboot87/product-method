@@ -80,4 +80,14 @@ inline constexpr int kDefaultOfficeCaptain = 500;
 inline constexpr int kDefaultOfficeGeneral = 2000;
 inline constexpr int kDefaultOfficeKing = 10000;
 
+// 时间换算结构性常量（毫秒 <-> 逻辑帧 tick，逻辑帧为 60Hz）。
+inline constexpr int kMillisecondsPerLogicalSecond = 1000;
+inline constexpr int kLogicalTicksPerSecond = 60;
+
+// 怪物巡逻点重选冷却（逻辑帧）。60 帧 = 1 秒。
+//
+// 与 AI 推进频率解耦：AI 状态机本身每 6 帧推进一次，若重选也按这个节奏走，
+// 怪物会永远走不到巡逻点而原地抖动，并把「实体有变化」永远置真。
+inline constexpr std::uint64_t kPatrolRepickIntervalTicks = 60;
+
 } // namespace game::domain

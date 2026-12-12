@@ -1,0 +1,78 @@
+{
+  "monsters": [
+    {
+      "id": 1001,
+      "name": "灰狼",
+      "level": 1,
+      "maxHp": 12,
+      "attack": 6,
+      "defense": 1,
+      "experienceReward": 30,
+      "silverReward": 6,
+      "aggroRadius": 5,
+      "attackRange": 1,
+      "attackCooldownMs": 1800,
+      "moveTilesPerTick": 0,
+      "patrolRadius": 2,
+      "drops": [
+        { "itemTemplate": 2001, "minQuantity": 1, "maxQuantity": 1, "weight": 80, "chancePerMille": 1000 },
+        { "itemTemplate": 2002, "minQuantity": 1, "maxQuantity": 1, "weight": 20, "chancePerMille": 1000 }
+      ]
+    },
+    {
+      "id": 1002,
+      "name": "山贼",
+      "level": 5,
+      "maxHp": 48,
+      "attack": 10,
+      "defense": 3,
+      "experienceReward": 70,
+      "silverReward": 14,
+      "aggroRadius": 5,
+      "attackRange": 1,
+      "attackCooldownMs": 1600,
+      "moveTilesPerTick": 0,
+      "patrolRadius": 2,
+      "drops": [
+        { "itemTemplate": 2002, "minQuantity": 1, "maxQuantity": 1, "weight": 70, "chancePerMille": 1000 },
+        { "itemTemplate": 2003, "minQuantity": 1, "maxQuantity": 1, "weight": 30, "chancePerMille": 800 }
+      ]
+    },
+    {
+      "id": 1003,
+      "name": "猛虎",
+      "level": 10,
+      "maxHp": 90,
+      "attack": 16,
+      "defense": 6,
+      "experienceReward": 140,
+      "silverReward": 28,
+      "aggroRadius": 6,
+      "attackRange": 1,
+      "attackCooldownMs": 1400,
+      "moveTilesPerTick": 0,
+      "patrolRadius": 3,
+      "drops": [
+        { "itemTemplate": 2003, "minQuantity": 1, "maxQuantity": 1, "weight": 100, "chancePerMille": 1000 }
+      ]
+    },
+    {
+      "id": 1004,
+      "name": "山寨头目",
+      "level": 15,
+      "maxHp": 160,
+      "attack": 24,
+      "defense": 10,
+      "experienceReward": 260,
+      "silverReward": 55,
+      "aggroRadius": 6,
+      "attackRange": 1,
+      "attackCooldownMs": 1200,
+      "moveTilesPerTick": 0,
+      "patrolRadius": 3,
+      "drops": [
+        { "itemTemplate": 2003, "minQuantity": 1, "maxQuantity": 2, "weight": 100, "chancePerMille": 1000 }
+      ]
+    }
+  ]
+}

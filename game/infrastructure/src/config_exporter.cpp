@@ -54,8 +54,8 @@ Result<Json> collectTables(const std::string& configDirectory) {
 
 const std::vector<std::string>& configTableFiles() {
     static const std::vector<std::string> files = {
-        "classes.json", "skills.json", "equipment.json", "progression.json",
-        "combat.json",  "quests.json", "war.json",
+        "classes.json", "skills.json", "equipment.json", "items.json",
+        "progression.json", "combat.json", "quests.json", "monsters.json", "war.json",
     };
     return files;
 }

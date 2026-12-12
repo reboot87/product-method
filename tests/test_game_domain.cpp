@@ -3,6 +3,7 @@
 #include "game/domain/combat.hpp"
 #include "game/domain/enum_names.hpp"
 #include "game/domain/equipment.hpp"
+#include "game/domain/monster.hpp"
 #include "game/domain/nation_war.hpp"
 #include "game/domain/progression.hpp"
 #include "game/domain/quest.hpp"
@@ -676,4 +677,161 @@ TEST(equipment_refine_adds_percentage_of_base_stats) {
     const AttributeSet stats = equipmentStats(instance, templateDef, rules);
     // 基础 20 + 精炼 2 级 × 50‰ × 20 = 2
     ASSERT_EQ(stats.get(StatType::PhysAttack), 22);
+}
+
+// ============ 怪物 AI 与掉落表 ============
+
+namespace {
+
+MonsterTemplate buildWolfTemplate() {
+    MonsterTemplate templ;
+    templ.id = 1001;
+    templ.name = "灰狼";
+    templ.level = 1;
+    templ.max_hp = 30;
+    templ.attack = 8;
+    templ.defense = 2;
+    templ.experience_reward = 25;
+    templ.silver_reward = 3;
+    templ.aggro_radius = 4;
+    templ.attack_range = 1;
+    templ.attack_cooldown_ms = 1500;
+    templ.move_tiles_per_tick = 1;
+    templ.patrol_radius = 2;
+    templ.drops.push_back(DropEntry{2001, 1, 1, 80, 1000});
+    templ.drops.push_back(DropEntry{2002, 1, 1, 20, 500});
+    return templ;
+}
+
+MonsterInstance buildWolfInstance() {
+    MonsterInstance m;
+    m.entity_id = 501;
+    m.template_id = 1001;
+    m.hp = 30;
+    m.max_hp = 30;
+    m.x = 10;
+    m.y = 10;
+    m.home_x = 10;
+    m.home_y = 10;
+    m.patrol_x = 10;
+    m.patrol_y = 10;
+    m.state = MonsterAiState::Idle;
+    return m;
+}
+
+} // namespace
+
+// 巡逻点重选必须受冷却约束，不能每次 AI 推进都重选。
+//
+// 回归背景：原实现用「tick % 3 == 0」判定重选，而 AI 状态机每 6 tick 推进一次，
+// 6 的倍数必然也是 3 的倍数——条件恒成立，怪物永远走不到巡逻点而原地抖动，
+// 并且让调用方的「实体有变化」标志恒为真，迫使服务端满速推送实体快照。
+TEST(monster_ai_patrol_target_respects_repick_cooldown) {
+    auto templ = buildWolfTemplate();
+    auto monster = buildWolfInstance();
+    DeterministicRng rng(7);
+    const std::vector<PlayerObservation> none;
+
+    // 第一次推进：重选巡逻点，并进入冷却。
+    const auto first = advance_monster_ai(monster, templ, none, 1, rng);
+    ASSERT_TRUE(monster.state == MonsterAiState::Patrol);
+    ASSERT_TRUE(monster.patrol_pick_tick > 1);
+    ASSERT_TRUE(first.moved);
+
+    // 冷却期内继续推进：不能再次重选巡逻点。
+    const auto patrol_x = monster.patrol_x;
+    const auto patrol_y = monster.patrol_y;
+    advance_monster_ai(monster, templ, none, 2, rng);
+    advance_monster_ai(monster, templ, none, 3, rng);
+    ASSERT_EQ(monster.patrol_x, patrol_x);
+    ASSERT_EQ(monster.patrol_y, patrol_y);
+    ASSERT_TRUE(monster.patrol_pick_tick > 3);
+
+    // 冷却到期后允许重选。
+    const auto expiry = monster.patrol_pick_tick;
+    advance_monster_ai(monster, templ, none, expiry, rng);
+    ASSERT_TRUE(monster.patrol_pick_tick > expiry);
+}
+
+TEST(monster_ai_idle_when_no_player_nearby) {
+    auto templ = buildWolfTemplate();
+    auto monster = buildWolfInstance();
+    DeterministicRng rng(7);
+    const std::vector<PlayerObservation> none;
+    const auto action = advance_monster_ai(monster, templ, none, 1, rng);
+    ASSERT_TRUE(monster.state == MonsterAiState::Idle ||
+                monster.state == MonsterAiState::Patrol);
+    ASSERT_EQ(action.attacked_player, 0U);
+}
+
+TEST(monster_ai_chases_player_into_range) {
+    auto templ = buildWolfTemplate();
+    auto monster = buildWolfInstance();
+    DeterministicRng rng(7);
+    std::vector<PlayerObservation> players = {{42, 13, 10, 1}};
+    const auto action = advance_monster_ai(monster, templ, players, 1, rng);
+    ASSERT_TRUE(monster.state == MonsterAiState::Chase ||
+                monster.state == MonsterAiState::Attack);
+    ASSERT_TRUE(action.moved);
+    ASSERT_EQ(monster.x, 11);
+    ASSERT_EQ(monster.y, 10);
+}
+
+TEST(monster_ai_attacks_on_cooldown) {
+    auto templ = buildWolfTemplate();
+    auto monster = buildWolfInstance();
+    monster.x = 11;
+    monster.y = 10;
+    monster.state = MonsterAiState::Chase;
+    DeterministicRng rng(7);
+    std::vector<PlayerObservation> players = {{42, 12, 10, 1}};
+    const auto first = advance_monster_ai(monster, templ, players, 10, rng);
+    ASSERT_EQ(first.attacked_player, 42U);
+    ASSERT_TRUE(first.attack_damage >= 6 && first.attack_damage <= 9);
+    ASSERT_TRUE(monster.attack_ready_tick > 10);
+    // 冷却内不再攻击。
+    const auto second = advance_monster_ai(monster, templ, players, 11, rng);
+    ASSERT_EQ(second.attacked_player, 0U);
+}
+
+TEST(monster_ai_dead_stays_dead) {
+    auto templ = buildWolfTemplate();
+    auto monster = buildWolfInstance();
+    monster.hp = 0;
+    DeterministicRng rng(7);
+    std::vector<PlayerObservation> players = {{42, 10, 10, 1}};
+    const auto action = advance_monster_ai(monster, templ, players, 1, rng);
+    ASSERT_TRUE(monster.state == MonsterAiState::Dead);
+    ASSERT_EQ(action.attacked_player, 0U);
+    ASSERT_TRUE(!action.moved);
+}
+
+TEST(monster_drops_are_deterministic_for_same_seed) {
+    auto templ = buildWolfTemplate();
+    DeterministicRng a(2026);
+    DeterministicRng b(2026);
+    const auto drops_a = roll_monster_drops(templ, a);
+    const auto drops_b = roll_monster_drops(templ, b);
+    ASSERT_EQ(drops_a.size(), drops_b.size());
+    for (std::size_t i = 0; i < drops_a.size(); ++i) {
+        ASSERT_EQ(drops_a[i].item_template, drops_b[i].item_template);
+        ASSERT_EQ(drops_a[i].quantity, drops_b[i].quantity);
+    }
+}
+
+TEST(monster_drops_respect_configured_templates) {
+    auto templ = buildWolfTemplate();
+    DeterministicRng rng(99);
+    for (int i = 0; i < 200; ++i) {
+        for (const auto& drop : roll_monster_drops(templ, rng)) {
+            ASSERT_TRUE(drop.item_template == 2001 || drop.item_template == 2002);
+            ASSERT_TRUE(drop.quantity >= 1 && drop.quantity <= 1);
+        }
+    }
+}
+
+TEST(monster_drops_empty_table_returns_empty) {
+    MonsterTemplate templ;
+    DeterministicRng rng(1);
+    ASSERT_EQ(roll_monster_drops(templ, rng).size(), 0U);
 }

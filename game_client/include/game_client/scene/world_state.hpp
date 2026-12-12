@@ -39,6 +39,20 @@ struct PendingMove {
     double target_y{0.0};
 };
 
+// 权威世界实体：由服务端 entity.snapshot 驱动，与装饰实体严格区分。
+// kind: 1=怪物（显示血条），2=掉落物（显示拾取光效）。
+struct WorldEntity {
+    std::uint64_t id{0};
+    std::uint32_t kind{0};
+    std::uint32_t template_id{0};
+    double render_x{0.0};
+    double render_y{0.0};
+    double target_x{0.0};
+    double target_y{0.0};
+    int hp{0};
+    int max_hp{0};
+};
+
 struct FloatingText {
     std::string text;
     double x{0.0};
@@ -106,6 +120,7 @@ public:
     const EntityState* find_entity(std::uint64_t id) const;
     EntityState* find_entity(std::uint64_t id);
     const std::vector<EntityState>& entities() const { return entities_; }
+    const std::vector<WorldEntity>& world_entities() const { return world_entities_; }
     const std::set<std::uint64_t>& visible_ids() const { return visible_ids_; }
     const std::vector<FloatingText>& floating_texts() const { return floating_texts_; }
     const std::vector<PendingMove>& pending_moves() const { return pending_moves_; }
@@ -125,6 +140,9 @@ private:
     void apply_move_snapshot(const fw::Json& data);
     void apply_aoi(const fw::SessionMessage& message);
     void apply_combat_damage(const fw::Json& data);
+    void apply_entity_snapshot(const fw::Json& data);
+    void apply_kill_reward(const fw::Json& data);
+    void apply_player_dead(const fw::Json& data);
     void apply_inventory(const fw::Json& data);
     void apply_quest_progress(const fw::Json& data);
     void apply_quest_complete(const fw::Json& data);
@@ -140,6 +158,7 @@ private:
     std::uint64_t next_local_tick_{0};
     std::uint64_t next_move_seq_{0};
     std::vector<EntityState> entities_;
+    std::vector<WorldEntity> world_entities_;
     std::set<std::uint64_t> visible_ids_;
     std::vector<PendingMove> pending_moves_;
     std::vector<FloatingText> floating_texts_;

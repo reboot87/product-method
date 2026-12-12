@@ -37,6 +37,30 @@ public:
         cv_.notify_all();
     }
 
+    // 记录连接断开原因。
+    //
+    // 为什么必须记录：等待某类帧超时时，真实原因往往是连接被对端/网络
+    // 掐断（弱网、本机沙箱注入的 Winsock hook 等）。若不记录，测试只会
+    // 报「等待超时」，把环境故障伪装成逻辑缺陷，排查成本极高。
+    void onClose(std::string reason) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            closed_ = true;
+            close_reason_ = std::move(reason);
+        }
+        cv_.notify_all();
+    }
+
+    bool closed() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return closed_;
+    }
+
+    std::string closeReason() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return close_reason_;
+    }
+
     // 等待收到指定类型的消息。
     bool waitForType(const std::string& type, std::chrono::milliseconds timeout) {
         std::unique_lock<std::mutex> lock(mutex_);
@@ -64,17 +88,20 @@ public:
     // 在总超时内等待并取出第一条满足谓词的指定类型消息。
     // 与 waitForType + take 分开调用不同：谓词直接在锁内判定，
     // 不会因单次条件变量的虚假超时漏掉随后到达的帧。
+    // 连接断开时立刻返回失败——继续空等到超时只会掩盖真实原因。
     template <class Predicate>
     bool waitForFrame(const std::string& type, std::chrono::milliseconds timeout,
                       Predicate predicate, fw::SessionMessage* out) {
         std::unique_lock<std::mutex> lock(mutex_);
         const bool found = cv_.wait_for(lock, timeout, [&] {
+            if (closed_) return true;
             for (const auto& message : messages_) {
                 if ((type == "*" || message.type == type) && predicate(message)) return true;
             }
             return false;
         });
         if (!found) return false;
+        if (closed_) return false;
         for (auto it = messages_.begin(); it != messages_.end(); ++it) {
             if ((type == "*" || it->type == type) && predicate(*it)) {
                 if (out != nullptr) *out = *it;
@@ -91,9 +118,11 @@ public:
     }
 
 private:
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::vector<fw::SessionMessage> messages_;
+    bool closed_{false};
+    std::string close_reason_;
 };
 
 // 启动服务端并在后台驱动 accept。
@@ -320,7 +349,7 @@ TEST(game_server_handles_movement_after_login) {
     ClientInbox inbox;
     ASSERT_TRUE(client->connect(fixture.endpoint(),
                                 [&](fw::SessionMessage message) { inbox.push(std::move(message)); },
-                                [](std::string) {})
+                                [&](std::string reason) { inbox.onClose(std::move(reason)); })
                     .ok());
 
     // 先登录。
@@ -344,7 +373,7 @@ TEST(game_server_handles_movement_after_login) {
 
     // 逐帧推进：先出现中间位置，最终到达目标（都不是确认帧）。
     fw::SessionMessage intermediate;
-    ASSERT_TRUE(inbox.waitForFrame(
+    const bool saw_intermediate = inbox.waitForFrame(
         "*", std::chrono::seconds(12),
         [](const fw::SessionMessage& m) {
             if (m.type == "move.update" && m.data.has("x")) {
@@ -358,15 +387,27 @@ TEST(game_server_handles_movement_after_login) {
             }
             return false;
         },
-        &intermediate));
+        &intermediate);
+    if (!saw_intermediate) {
+        std::fprintf(stderr,
+                     "[server-integration] 未等到移动中间帧：连接断开=%s 原因=%s\n",
+                     inbox.closed() ? "是" : "否", inbox.closeReason().c_str());
+        ASSERT_TRUE(false);
+    }
 
     fw::SessionMessage final_frame;
-    ASSERT_TRUE(inbox.waitForFrame(
+    const bool reached_target = inbox.waitForFrame(
         "*", std::chrono::seconds(12),
         [](const fw::SessionMessage& m) {
             return frameReportsPosition(m, 20.0, 10.0);
         },
-        &final_frame));
+        &final_frame);
+    if (!reached_target) {
+        std::fprintf(stderr,
+                     "[server-integration] 未等到到达目标帧：连接断开=%s 原因=%s\n",
+                     inbox.closed() ? "是" : "否", inbox.closeReason().c_str());
+        ASSERT_TRUE(false);
+    }
 
     client->close();
 }

@@ -89,6 +89,14 @@ constexpr MessageDescriptor kDescriptors[] = {
     // ---- 批量同步 ----
     {MessageType::MoveSnapshot, "move.snapshot", MessageGroup::Movement,
      MessageDirection::ServerToClient},
+
+    // ---- 怪物与掉落 ----
+    {MessageType::EntitySnapshot, "entity.snapshot", MessageGroup::Combat,
+     MessageDirection::ServerToClient},
+    {MessageType::CombatKillReward, "combat.kill_reward", MessageGroup::Combat,
+     MessageDirection::ServerToClient},
+    {MessageType::PlayerDead, "player.dead", MessageGroup::Combat,
+     MessageDirection::ServerToClient},
 };
 
 const MessageDescriptor& descriptorOf(MessageType type) {

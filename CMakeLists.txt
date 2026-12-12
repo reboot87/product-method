@@ -138,6 +138,7 @@ add_library(game_domain STATIC
     game/domain/src/combat.cpp
     game/domain/src/enum_names.cpp
     game/domain/src/equipment.cpp
+    game/domain/src/monster.cpp
     game/domain/src/nation_war.cpp
     game/domain/src/pathfinding.cpp
     game/domain/src/progression.cpp
@@ -253,6 +254,17 @@ if(WIN32)
 endif()
 apply_project_warnings(game-war-result-visual)
 apply_sanitizers(game-war-result-visual)
+
+# ============ M5 整条链可视化验收：怪物 AI/掉落/升级/任务/重登 ============
+add_executable(game-m5-chain-visual tools/m5_chain_visual.cpp)
+target_link_libraries(game-m5-chain-visual PRIVATE game_client game_apps game_server
+                      game_infrastructure game_domain game_protocol framework
+                      fw_sdl2 fw_sdl2_ttf fw_sdl2_mixer)
+if(WIN32)
+    target_compile_definitions(game-m5-chain-visual PRIVATE _WIN32_WINNT=0x0A00)
+endif()
+apply_project_warnings(game-m5-chain-visual)
+apply_sanitizers(game-m5-chain-visual)
 
 # ============ app_lib：示例业务（Task），依赖 framework ============
 add_library(app_lib STATIC

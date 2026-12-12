@@ -58,6 +58,12 @@ void WorldState::apply_message(const fw::SessionMessage& message) {
         apply_aoi(message);
     } else if (message.type == "combat.damage") {
         apply_combat_damage(data);
+    } else if (message.type == "entity.snapshot") {
+        apply_entity_snapshot(data);
+    } else if (message.type == "combat.kill_reward") {
+        apply_kill_reward(data);
+    } else if (message.type == "player.dead") {
+        apply_player_dead(data);
     } else if (message.type == "combat.cast_result") {
         const bool accepted = data.has("accepted") && data.at("accepted").is_bool() &&
                               data.at("accepted").as_bool();
@@ -126,6 +132,21 @@ void WorldState::update(std::chrono::steady_clock::time_point now, double dt_sec
             continue;
         }
         const double step = std::min(remaining, speed * capped_dt);
+        const double ratio = step / remaining;
+        entity.render_x += (entity.target_x - entity.render_x) * ratio;
+        entity.render_y += (entity.target_y - entity.render_y) * ratio;
+    }
+
+    // 权威怪物/掉落实体：按服务端快照目标平滑插值，避免瞬移。
+    for (WorldEntity& entity : world_entities_) {
+        const double remaining = distance(entity.render_x, entity.render_y,
+                                          entity.target_x, entity.target_y);
+        if (remaining <= kArrivalEpsilon) {
+            entity.render_x = entity.target_x;
+            entity.render_y = entity.target_y;
+            continue;
+        }
+        const double step = std::min(remaining, kDefaultInterpolationSpeedPerSecond * capped_dt);
         const double ratio = step / remaining;
         entity.render_x += (entity.target_x - entity.render_x) * ratio;
         entity.render_y += (entity.target_y - entity.render_y) * ratio;
@@ -292,6 +313,73 @@ void WorldState::apply_combat_damage(const fw::Json& data) {
     trim_back(&floating_texts_, kDefaultMaxInboxMessages);
     push_log("战斗: " + std::to_string(source_id) + " -> " + std::to_string(target_id) +
              " 伤害=" + std::to_string(damage));
+}
+
+void WorldState::apply_entity_snapshot(const fw::Json& data) {
+    // 服务端权威实体快照：平行数组按索引对应；本帧快照即全集（未出现的实体被移除）。
+    const auto read_array = [&data](const char* key) -> const std::vector<fw::Json>* {
+        if (!data.has(key) || !data.at(key).is_array()) return nullptr;
+        return &data.at(key).as_array();
+    };
+    const auto* ids = read_array("entity_ids");
+    const auto* kinds = read_array("kinds");
+    const auto* templates = read_array("template_ids");
+    const auto* xs = read_array("xs");
+    const auto* ys = read_array("ys");
+    const auto* hps = read_array("hps");
+    const auto* max_hps = read_array("max_hps");
+    if (ids == nullptr || kinds == nullptr || templates == nullptr ||
+        xs == nullptr || ys == nullptr) {
+        return;
+    }
+    const std::size_t count = std::min({ids->size(), kinds->size(), templates->size(),
+                                        xs->size(), ys->size()});
+    std::vector<WorldEntity> next;
+    next.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        WorldEntity entity;
+        entity.id = (*ids)[i].is_number() ? (*ids)[i].as_uint() : 0;
+        if (entity.id == 0) continue;
+        entity.kind = static_cast<std::uint32_t>(
+            (*kinds)[i].is_number() ? (*kinds)[i].as_uint() : 0);
+        entity.template_id = static_cast<std::uint32_t>(
+            (*templates)[i].is_number() ? (*templates)[i].as_uint() : 0);
+        entity.target_x = (*xs)[i].is_number() ? (*xs)[i].as_double() : 0.0;
+        entity.target_y = (*ys)[i].is_number() ? (*ys)[i].as_double() : 0.0;
+        entity.hp = (hps != nullptr && i < hps->size() && (*hps)[i].is_number())
+                        ? static_cast<int>((*hps)[i].as_int()) : 0;
+        entity.max_hp = (max_hps != nullptr && i < max_hps->size() && (*max_hps)[i].is_number())
+                            ? static_cast<int>((*max_hps)[i].as_int()) : 0;
+        // 沿用旧坐标作为插值起点，保证移动平滑。
+        const auto it = std::find_if(world_entities_.begin(), world_entities_.end(),
+                                     [&entity](const WorldEntity& old) {
+                                         return old.id == entity.id;
+                                     });
+        if (it != world_entities_.end()) {
+            entity.render_x = it->render_x;
+            entity.render_y = it->render_y;
+        } else {
+            entity.render_x = entity.target_x;
+            entity.render_y = entity.target_y;
+        }
+        next.push_back(std::move(entity));
+    }
+    world_entities_ = std::move(next);
+}
+
+void WorldState::apply_kill_reward(const fw::Json& data) {
+    ui_.experience = static_cast<std::int64_t>(number(data, "experience"));
+    ui_.silver = static_cast<std::int64_t>(number(data, "silver"));
+    const auto level = static_cast<std::uint32_t>(uint_number(data, "level"));
+    if (level > 0) ui_.level = level;
+    push_log("击杀奖励: 经验 +" + std::to_string(static_cast<std::int64_t>(number(data, "experience"))) +
+             " 银两 +" + std::to_string(static_cast<std::int64_t>(number(data, "silver"))));
+}
+
+void WorldState::apply_player_dead(const fw::Json& data) {
+    if (static_cast<std::uint64_t>(number(data, "player_id")) == local_player_id_) {
+        push_log("你已阵亡，等待复活…");
+    }
 }
 
 void WorldState::apply_inventory(const fw::Json& data) {

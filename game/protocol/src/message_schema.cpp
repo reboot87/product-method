@@ -512,6 +512,51 @@ MessageSchema makeWarResult() {
     return schema;
 }
 
+MessageSchema makeEntitySnapshot() {
+    MessageSchema schema;
+    schema.type = MessageType::EntitySnapshot;
+    schema.name = "entity.snapshot";
+    schema.group = MessageGroup::Combat;
+    schema.direction = MessageDirection::ServerToClient;
+    schema.fields = {
+        makeEntityArray("entity_ids", true),
+        makeEntityArray("kinds", true),
+        makeEntityArray("template_ids", true),
+        makeInt64Array("xs", true, kMinWorldCoordinate, kMaxWorldCoordinate),
+        makeInt64Array("ys", true, kMinWorldCoordinate, kMaxWorldCoordinate),
+        makeInt64Array("hps", true, 0, kMaxDamageValue),
+        makeInt64Array("max_hps", true, 0, kMaxDamageValue),
+    };
+    return schema;
+}
+
+MessageSchema makeCombatKillReward() {
+    MessageSchema schema;
+    schema.type = MessageType::CombatKillReward;
+    schema.name = "combat.kill_reward";
+    schema.group = MessageGroup::Combat;
+    schema.direction = MessageDirection::ServerToClient;
+    schema.fields = {
+        makeNumber("experience", FieldType::Int64, true, 0, kMaxAmountValue),
+        makeNumber("silver", FieldType::Int64, true, 0, kMaxAmountValue),
+        makeNumber("level", FieldType::Uint32, true, 0, kMaxUint32Value),
+    };
+    return schema;
+}
+
+MessageSchema makePlayerDead() {
+    MessageSchema schema;
+    schema.type = MessageType::PlayerDead;
+    schema.name = "player.dead";
+    schema.group = MessageGroup::Combat;
+    schema.direction = MessageDirection::ServerToClient;
+    schema.fields = {
+        makeNumber("player_id", FieldType::Uint64, true, kMinEntityId, kMaxEntityId),
+        makeNumber("respawn_tick", FieldType::Uint64, true, 0, kMaxTick),
+    };
+    return schema;
+}
+
 const std::vector<MessageSchema>& buildSchemas() {
     static const std::vector<MessageSchema> schemas = {
         makeSessionHello(),       makeSessionHelloOk(),    makeSessionError(),
@@ -524,6 +569,7 @@ const std::vector<MessageSchema>& buildSchemas() {
         makeQuestSubmitRequest(), makeQuestComplete(),     makeChatSend(),
         makeChatBroadcast(),      makeWarScoreSnapshot(),  makeWarContribute(),
         makeWarObjectiveState(),  makeWarResult(),         makeMoveSnapshot(),
+        makeEntitySnapshot(),     makeCombatKillReward(),  makePlayerDead(),
     };
     return schemas;
 }

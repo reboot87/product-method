@@ -407,3 +407,78 @@ TEST(client_app_pumps_headless_frames) {
     ASSERT_EQ(app->frame_count(), 10u);
     app->shutdown();
 }
+
+// ============ M5：权威怪物/掉落实体消费 ============
+
+TEST(client_world_consumes_entity_snapshot_monsters_and_drops) {
+    WorldState world;
+    Json data = Json::Object{};
+    data["entity_ids"] = Json::Array{Json(10.0), Json(11.0)};
+    data["kinds"] = Json::Array{Json(1.0), Json(2.0)};
+    data["template_ids"] = Json::Array{Json(1001.0), Json(2001.0)};
+    data["xs"] = Json::Array{Json(3.0), Json(4.0)};
+    data["ys"] = Json::Array{Json(5.0), Json(6.0)};
+    data["hps"] = Json::Array{Json(8.0), Json(1.0)};
+    data["max_hps"] = Json::Array{Json(12.0), Json(1.0)};
+    fw::SessionMessage message;
+    message.type = "entity.snapshot";
+    message.data = data;
+    world.apply_message(message);
+
+    ASSERT_EQ(world.world_entities().size(), 2U);
+    const auto& monster = world.world_entities()[0];
+    ASSERT_EQ(monster.kind, 1U);
+    ASSERT_EQ(monster.template_id, 1001U);
+    ASSERT_EQ(monster.hp, 8);
+    ASSERT_EQ(monster.max_hp, 12);
+    const auto& drop = world.world_entities()[1];
+    ASSERT_EQ(drop.kind, 2U);
+    ASSERT_EQ(drop.template_id, 2001U);
+}
+
+TEST(client_world_entity_snapshot_replaces_whole_set) {
+    WorldState world;
+    Json initial = Json::Object{};
+    initial["entity_ids"] = Json::Array{Json(10.0)};
+    initial["kinds"] = Json::Array{Json(1.0)};
+    initial["template_ids"] = Json::Array{Json(1001.0)};
+    initial["xs"] = Json::Array{Json(3.0)};
+    initial["ys"] = Json::Array{Json(3.0)};
+    initial["hps"] = Json::Array{Json(12.0)};
+    initial["max_hps"] = Json::Array{Json(12.0)};
+    fw::SessionMessage m1;
+    m1.type = "entity.snapshot";
+    m1.data = initial;
+    world.apply_message(m1);
+    ASSERT_EQ(world.world_entities().size(), 1U);
+
+    // 新快照为空集：怪物死亡后应从画面移除。
+    Json empty = Json::Object{};
+    empty["entity_ids"] = Json::Array{};
+    empty["kinds"] = Json::Array{};
+    empty["template_ids"] = Json::Array{};
+    empty["xs"] = Json::Array{};
+    empty["ys"] = Json::Array{};
+    empty["hps"] = Json::Array{};
+    empty["max_hps"] = Json::Array{};
+    fw::SessionMessage m2;
+    m2.type = "entity.snapshot";
+    m2.data = empty;
+    world.apply_message(m2);
+    ASSERT_EQ(world.world_entities().size(), 0U);
+}
+
+TEST(client_world_consumes_kill_reward_and_level) {
+    WorldState world;
+    Json data = Json::Object{};
+    data["experience"] = Json(25.0);
+    data["silver"] = Json(5.0);
+    data["level"] = Json(2.0);
+    fw::SessionMessage message;
+    message.type = "combat.kill_reward";
+    message.data = data;
+    world.apply_message(message);
+    ASSERT_EQ(world.ui().experience, 25);
+    ASSERT_EQ(world.ui().silver, 5);
+    ASSERT_EQ(world.ui().level, 2U);
+}

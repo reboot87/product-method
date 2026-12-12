@@ -25,6 +25,31 @@ inline constexpr int kDefaultMaxMp = 100;
 inline constexpr int kPickupRange = 2;
 inline constexpr int kMaximumChatTextLength = 256;
 
+// 怪物出生点布局算法常量（结构性，不是平衡数值）：按模板 ID 取模错开出生格。
+inline constexpr std::int32_t kMonsterSpawnStride = 10;
+
+// 怪物死亡后重生的 tick 数（60 tick/s 下约 5 秒）。
+inline constexpr std::uint64_t kMonsterRespawnTicks = 300;
+// 怪物 AI 推进与权威实体快照的间隔（tick）。10Hz：客户端对实体位置做插值
+// （render_x 向 target_x 渐进逼近）；配合下面的轮转投递后，单 tick 的
+// 实体消息数已与在线人数解耦，无需再靠降频换带宽。
+inline constexpr std::uint64_t kEntitySnapshotIntervalTicks = 6;
+// 玩家能看到怪物的曼哈顿距离阈值（超过则不推送实体快照）。
+inline constexpr int kEntityViewRadius = 12;
+// 权威实体信息的目标刷新窗口（tick）。窗口内的观察者会被轮转分批投递，
+// 保证每个能看到怪物的玩家最迟在该窗口内拿到一次刷新。
+//
+// 为什么需要轮转而不是「有观察者就全发」：500 人同屏时能看见怪物的玩家
+// 可能上百，一次性全发会让单个 tick 产生上百条消息，把广播阶段推到
+// 25ms（超出 16.6ms 预算，容量门禁直接失败）。轮转投递把每 tick 的消息数
+// 压到 ceil(观察者数 / 窗口内批次数)，与总人数无关；观察者少时每批只有
+// 1 人，刷新频率自动回到全速。
+inline constexpr std::uint64_t kEntityRefreshWindowTicks = 120;
+// 单个 AI tick 内最多投递多少条实体消息（广播预算硬上限）。
+// 超出部分顺延到后续 tick——宁可让个别玩家晚一点收到位置，也不能让
+// 单帧广播耗时越过 16.6ms 帧预算（那会拖累所有玩家的移动同步）。
+inline constexpr std::size_t kEntitySnapshotBudgetPerTick = 48;
+
 // 国战目标占领的每次贡献步进；占领门槛来自配置表。
 inline constexpr int kObjectiveProgressStep = 1;
 

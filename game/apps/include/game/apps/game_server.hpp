@@ -154,6 +154,11 @@ private:
     void persist_player(const PlayerRecord& record);
     // 逐帧推进权威移动并广播位置更新。
     void advance_movements(TickLoop::TickContext& ctx);
+    // 逐帧推进怪物 AI 并把玩法通知路由到各会话。
+    void advance_monsters(TickLoop::TickContext& ctx);
+    // 把逐帧玩法通知按目标路由（定向/全体）。
+    void emit_tick_notifications(TickLoop::TickContext& ctx,
+                                 const std::vector<game::application::Notification>& notifications);
     // 把实体位置放入异步落库队列（逻辑帧只入队，DB IO 在独立线程）。
     void persist_position(std::uint64_t player_id, double x, double y);
     // 异步落库线程：批量消费位置更新队列并写 SQLite。

@@ -20,8 +20,8 @@ TEST(movement_advances_in_steps_not_teleport) {
     system.place(1, 0.0, 0.0);
     ASSERT_TRUE(system.set_target(1, 5.0, 0.0));
 
-    const MovementState* start = system.find(1);
-    ASSERT_TRUE(start != nullptr);
+    const auto start = system.find(1);
+    ASSERT_TRUE(start.has_value());
     ASSERT_EQ(start->x, 0.0);
 
     const std::vector<MovementStep> first = system.advance();
@@ -73,7 +73,7 @@ TEST(movement_uses_diagonal_distance) {
     ASSERT_TRUE(system.set_target(4, 3.0, 4.0));  // 距离 5。
     (void)system.advance();  // 推进一帧。
     const auto state = system.find(4);
-    ASSERT_TRUE(state != nullptr);
+    ASSERT_TRUE(state.has_value());
     ASSERT_TRUE(state->x > 0.0);
     ASSERT_TRUE(state->y > 0.0);
     // 对角线按欧氏距离推进：两轴分量都小于满步长 1。

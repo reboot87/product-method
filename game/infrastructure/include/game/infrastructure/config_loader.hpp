@@ -13,6 +13,7 @@
 #include "game/domain/combat.hpp"
 #include "game/domain/enum_names.hpp"
 #include "game/domain/equipment.hpp"
+#include "game/domain/monster.hpp"
 #include "game/domain/nation_war.hpp"
 #include "game/domain/progression.hpp"
 #include "game/domain/quest.hpp"
@@ -32,6 +33,10 @@ struct GameConfig {
     std::vector<game::domain::SetDefinition> sets;
     game::domain::WarRules war;
     std::vector<game::domain::WarObjective> warObjectives;
+    // 装备模板表（掉落与任务奖励引用）。此前从未加载，导致掉落拾取链路断开。
+    std::vector<game::domain::EquipmentTemplate> itemTemplates;
+    // 怪物模板表（配置驱动的 AI 与掉落）。
+    game::domain::MonsterTable monsters;
 };
 
 // 从目录加载全部配置表。
@@ -47,6 +52,11 @@ fw::Result<game::domain::ProgressionRules> loadProgressionRules(const std::strin
 fw::Result<game::domain::CombatRules> loadCombatRules(const std::string& filePath);
 fw::Result<game::domain::WarRules> loadWarRules(const std::string& filePath);
 fw::Result<game::domain::QuestStateMachine> loadQuestTable(const std::string& filePath);
+// 装备模板表（config/game/items.json）。供掉落与任务奖励校验引用。
+fw::Result<std::vector<game::domain::EquipmentTemplate>> loadItemTemplates(
+    const std::string& filePath);
+// 怪物模板表（config/game/monsters.json）。含 AI 参数与掉落表。
+fw::Result<game::domain::MonsterTable> loadMonsterTable(const std::string& filePath);
 
 // 校验整套配置的引用完整性：
 // 职业初始技能必须存在、技能前置必须存在、装备套装必须存在、

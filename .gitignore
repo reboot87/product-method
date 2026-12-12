@@ -16,3 +16,7 @@ third_party/vendor/SDL2-2.30.12/
 third_party/vendor/SDL2_ttf-2.24.0/
 third_party/vendor/SDL2_mixer-2.8.0/
 third_party/vendor/sqlite-amalgamation-3450200/
+
+# 测试运行期产生的本地数据库
+chaos_restart.db
+chaos_restart.db-*
