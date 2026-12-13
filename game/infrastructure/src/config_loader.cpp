@@ -574,6 +574,77 @@ Result<game::domain::MonsterTable> loadMonsterTable(const std::string& filePath)
     return table;
 }
 
+Result<game::domain::WorldMap> loadWorldMap(const std::string& filePath) {
+    auto root = readJsonFile(filePath);
+    if (!root.ok()) {
+        return root.error();
+    }
+    const Json& json = root.value();
+    const std::string context = "地图配置";
+
+    auto id = requireInt(json, "id", context);
+    if (!id.ok()) return id.error();
+    auto name = requireString(json, "name", context);
+    if (!name.ok()) return name.error();
+    auto columns = requireInt(json, "columns", context);
+    if (!columns.ok()) return columns.error();
+    auto rows = requireInt(json, "rows", context);
+    if (!rows.ok()) return rows.error();
+    if (columns.value() <= 0 || rows.value() <= 0) {
+        return make_error(ErrorCode::ProtocolError, "地图尺寸必须为正数");
+    }
+
+    if (!json.has("spawn") || !json.at("spawn").is_object()) {
+        return make_error(ErrorCode::ProtocolError, context + " 缺少对象字段: spawn");
+    }
+    auto spawn_x = requireInt(json.at("spawn"), "x", context + ".spawn");
+    if (!spawn_x.ok()) return spawn_x.error();
+    auto spawn_y = requireInt(json.at("spawn"), "y", context + ".spawn");
+    if (!spawn_y.ok()) return spawn_y.error();
+
+    std::vector<game::domain::MapRect> rects;
+    if (json.has("rects") && json.at("rects").is_array()) {
+        for (const auto& node : json.at("rects").as_array()) {
+            auto kind = requireInt(node, "kind", context + ".rects");
+            if (!kind.ok()) return kind.error();
+            auto x = requireInt(node, "x", context + ".rects");
+            if (!x.ok()) return x.error();
+            auto y = requireInt(node, "y", context + ".rects");
+            if (!y.ok()) return y.error();
+            auto w = requireInt(node, "w", context + ".rects");
+            if (!w.ok()) return w.error();
+            auto h = requireInt(node, "h", context + ".rects");
+            if (!h.ok()) return h.error();
+            if (kind.value() < 0 ||
+                kind.value() > static_cast<int>(game::domain::TerrainKind::Forest)) {
+                return make_error(ErrorCode::ProtocolError, "未知地形种类: " +
+                                  std::to_string(kind.value()));
+            }
+            if (w.value() <= 0 || h.value() <= 0 || x.value() < 0 || y.value() < 0 ||
+                x.value() + w.value() > columns.value() ||
+                y.value() + h.value() > rows.value()) {
+                return make_error(ErrorCode::ProtocolError, "地形矩形越出地图边界");
+            }
+            game::domain::MapRect rect;
+            rect.kind = static_cast<game::domain::TerrainKind>(kind.value());
+            rect.x = x.value();
+            rect.y = y.value();
+            rect.w = w.value();
+            rect.h = h.value();
+            rects.push_back(rect);
+        }
+    }
+
+    game::domain::WorldMap map(
+        static_cast<std::uint64_t>(id.value()), name.value(), columns.value(), rows.value(),
+        game::domain::GridPos{spawn_x.value(), spawn_y.value()}, std::move(rects));
+    map.rebuild();
+    if (!map.in_bounds(map.spawn().x, map.spawn().y) || map.is_blocked(map.spawn().x, map.spawn().y)) {
+        return make_error(ErrorCode::ProtocolError, "出生点越界或落在阻挡地形上");
+    }
+    return map;
+}
+
 bool validateConfig(const GameConfig& config, std::string* error) {
     // 职业初始技能必须存在。
     for (const auto& classConfig : config.classes.all()) {
@@ -705,6 +776,13 @@ Result<GameConfig> loadGameConfig(const std::string& configDirectory) {
         return monsters.error();
     }
     config.monsters = monsters.value();
+
+    // 地图是服务端权威寻路的唯一数据源，缺失即启动失败（不带病运行）。
+    auto map = loadWorldMap(configDirectory + "/map.json");
+    if (!map.ok()) {
+        return map.error();
+    }
+    config.world_map = map.value();
 
     std::string error;
     if (!validateConfig(config, &error)) {

@@ -53,6 +53,39 @@ struct WorldEntity {
     int max_hp{0};
 };
 
+// 客户端地形视图：由服务端 map.snapshot 的矩形表重建，数值与领域 TerrainKind 对齐。
+// 客户端不依赖 game/domain：这里只是协议数值的本地镜像。
+struct MapRect {
+    int kind{0};
+    int x{0};
+    int y{0};
+    int w{0};
+    int h{0};
+};
+
+struct MapView {
+    std::uint64_t map_id{0};
+    std::string name;
+    int columns{0};
+    int rows{0};
+    int spawn_x{0};
+    int spawn_y{0};
+    std::vector<MapRect> rects;
+    bool received{false};
+    // 查询瓦片地形；未加载地图时返回 -1。
+    int terrain_at(int x, int y) const;
+    bool is_blocked(int x, int y) const;
+};
+
+// 服务端权威寻路结果：客户端据此绘制规划路线并沿同一串 waypoint 预测。
+struct PathView {
+    std::uint64_t entity_id{0};
+    std::uint64_t tick{0};
+    std::vector<std::pair<double, double>> waypoints;
+    std::string status;
+    bool degraded{false};
+};
+
 struct FloatingText {
     std::string text;
     double x{0.0};
@@ -126,6 +159,9 @@ public:
     const std::vector<PendingMove>& pending_moves() const { return pending_moves_; }
     const UiState& ui() const { return ui_; }
     UiState& ui() { return ui_; }
+    const MapView& map() const { return map_; }
+    bool has_map() const noexcept { return map_.received; }
+    const PathView& path() const { return path_; }
     std::uint64_t local_player_id() const { return local_player_id_; }
     bool has_local_player() const { return local_player_id_ != 0; }
 
@@ -136,6 +172,8 @@ public:
 
 private:
     void apply_login_result(const fw::Json& data);
+    void apply_map_snapshot(const fw::Json& data);
+    void apply_move_path(const fw::Json& data);
     void apply_move_update(const fw::Json& data);
     void apply_move_snapshot(const fw::Json& data);
     void apply_aoi(const fw::SessionMessage& message);
@@ -162,6 +200,9 @@ private:
     std::set<std::uint64_t> visible_ids_;
     std::vector<PendingMove> pending_moves_;
     std::vector<FloatingText> floating_texts_;
+    MapView map_;
+    PathView path_;
+    std::size_t waypoint_cursor_{0};
     UiState ui_;
 };
 

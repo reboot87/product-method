@@ -6,6 +6,7 @@
 
 #include "game/domain/aoi.hpp"
 #include "game/domain/pathfinding.hpp"
+#include "game/domain/world_map.hpp"
 
 #include "test_framework.hpp"
 
@@ -320,4 +321,48 @@ TEST(pathfinding_diagonal_can_be_disabled) {
     ASSERT_TRUE(result.ok());
     // 仅正交移动：从 (0,0) 到 (2,2) 至少 5 点（含首尾）。
     ASSERT_TRUE(result.path.size() >= 5);
+}
+
+// ============ 完整地图 ============
+
+TEST(world_map_rects_overlay_in_declaration_order) {
+    std::vector<MapRect> rects;
+    rects.push_back({TerrainKind::Water, 0, 0, 10, 10});
+    // 桥覆盖在河上：后画的地形生效，且同步解除 NavGrid 阻挡。
+    rects.push_back({TerrainKind::Road, 4, 0, 2, 10});
+    WorldMap map(1, "test", 10, 10, GridPos{0, 0}, rects);
+    ASSERT_EQ(map.terrain_at(0, 0), TerrainKind::Water);
+    ASSERT_EQ(map.terrain_at(4, 0), TerrainKind::Road);
+    ASSERT_TRUE(map.is_blocked(0, 0));
+    ASSERT_TRUE(!map.is_blocked(4, 0));
+    ASSERT_TRUE(!map.is_blocked(5, 5));
+}
+
+TEST(world_map_pathfinder_routes_around_wall) {
+    std::vector<MapRect> rects;
+    // 竖墙 x=5，y=0..8；只有从 y=9 绕过去。
+    rects.push_back({TerrainKind::Wall, 5, 0, 1, 9});
+    WorldMap map(1, "test", 20, 20, GridPos{0, 0}, rects);
+    Pathfinder finder(map.nav_grid());
+    const auto result = finder.findPath(GridPos{2, 2}, GridPos{8, 2});
+    ASSERT_TRUE(result.ok());
+    for (const auto& cell : result.path) {
+        ASSERT_TRUE(!map.is_blocked(cell.x, cell.y));
+    }
+    ASSERT_TRUE(result.path.size() > 7);
+}
+
+TEST(world_map_bridge_restores_connectivity) {
+    std::vector<MapRect> rects;
+    rects.push_back({TerrainKind::Water, 5, 0, 1, 20});
+    WorldMap blocked_map(1, "river", 20, 20, GridPos{0, 0}, rects);
+    Pathfinder blocked_finder(blocked_map.nav_grid());
+    ASSERT_EQ(blocked_finder.findPath(GridPos{2, 2}, GridPos{8, 2}).status,
+              PathStatus::Unreachable);
+
+    // 在河上铺桥后，共享同一 NavGrid 的寻路器应立即看到新版本。
+    rects.push_back({TerrainKind::Road, 5, 2, 1, 1});
+    WorldMap bridged_map(1, "bridge", 20, 20, GridPos{0, 0}, rects);
+    Pathfinder bridged_finder(bridged_map.nav_grid());
+    ASSERT_TRUE(bridged_finder.findPath(GridPos{2, 2}, GridPos{8, 2}).ok());
 }

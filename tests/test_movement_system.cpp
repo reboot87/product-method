@@ -105,3 +105,50 @@ TEST(movement_place_clears_inflight_target) {
     ASSERT_TRUE(!system.find(5)->moving);
     ASSERT_TRUE(system.advance().empty());
 }
+
+TEST(movement_follows_waypoints_in_order) {
+    MovementSystem system(10.0, 10);  // 每帧 1 单位。
+    system.place(1, 0.0, 0.0);
+    const std::vector<Waypoint> path = {
+        {0.0, 0.0}, {3.0, 0.0}, {3.0, 3.0}, {6.0, 3.0},
+    };
+    ASSERT_TRUE(system.set_path(1, path));
+
+    bool saw_corner = false;
+    bool arrived = false;
+    for (int frame = 0; frame < 30 && !arrived; ++frame) {
+        const auto steps = system.advance();
+        if (steps.empty()) continue;
+        const auto state = system.find(1);
+        // 路径拐角：(3,0) 必须先走到，不能直接斜穿到 (6,3)。
+        if (state->x <= 3.01 && state->y >= 2.99) saw_corner = true;
+        arrived = steps[0].arrived;
+    }
+    ASSERT_TRUE(saw_corner);
+    ASSERT_TRUE(arrived);
+    ASSERT_EQ(system.find(1)->x, 6.0);
+    ASSERT_EQ(system.find(1)->y, 3.0);
+    ASSERT_TRUE(!system.find(1)->moving);
+}
+
+TEST(movement_path_rejects_empty_and_untracked) {
+    MovementSystem system;
+    ASSERT_TRUE(!system.set_path(99, {{1.0, 1.0}}));
+    system.place(1, 0.0, 0.0);
+    ASSERT_TRUE(!system.set_path(1, {}));
+    ASSERT_TRUE(!system.set_path(1, {{0.0, 0.0}}));
+    ASSERT_TRUE(!system.find(1)->moving);
+}
+
+TEST(movement_replaced_path_discards_old_waypoints) {
+    MovementSystem system(10.0, 10);
+    system.place(1, 0.0, 0.0);
+    ASSERT_TRUE(system.set_path(1, {{5.0, 5.0}, {10.0, 10.0}}));
+    ASSERT_TRUE(system.set_path(1, {{2.0, 0.0}}));
+    int frames = 0;
+    for (; frames < 10 && system.find(1)->moving; ++frames) {
+        (void)system.advance();
+    }
+    ASSERT_EQ(system.find(1)->x, 2.0);
+    ASSERT_EQ(system.find(1)->y, 0.0);
+}

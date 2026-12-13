@@ -20,3 +20,6 @@ third_party/vendor/sqlite-amalgamation-3450200/
 # 测试运行期产生的本地数据库
 chaos_restart.db
 chaos_restart.db-*
+
+# 可视化验收的中间位图（由工具生成、已转成 PNG，不入库）
+docs/screenshots/**/*.ppm

@@ -23,13 +23,16 @@
 #include <mutex>
 #include <string>
 #include <thread>
+
 #include <unordered_map>
 #include <vector>
 
 #include "framework/net/http.hpp"
 #include "framework/net/session_server.hpp"
 #include "game/application/gameplay_use_cases.hpp"
+#include "game/domain/pathfinding.hpp"
 #include "game/domain/rng.hpp"
+#include "game/domain/world_map.hpp"
 #include "game/infrastructure/config_loader.hpp"
 #include "game/infrastructure/sqlite_player_repository.hpp"
 #include "game/server/aoi_broadcaster.hpp"
@@ -143,6 +146,8 @@ private:
     void bindHandlers();
     // 从已加载的配置表装配应用用例层与演示世界。
     void install_gameplay();
+    // 预序列化 map.snapshot 载荷（登录时直接推送）。
+    void build_map_snapshot();
     // 把用例产出通知路由给请求方/目标玩家/在线玩家。
     void emit_notifications(game::server::DispatchContext& ctx,
                             const std::vector<game::application::Notification>& notifications,
@@ -203,6 +208,16 @@ private:
     GameDispatcher dispatcher_;
     // 权威运行时位置：逻辑帧单线程访问。
     MovementSystem movements_;
+
+    // 完整地图 + 服务端权威 A*：地图由 config/game/map.json 加载，
+    // Pathfinder 持有 NavGrid 的共享句柄（地图变更自动使旧缓存失效）。
+    game::domain::WorldMap world_map_;
+    std::unique_ptr<game::domain::Pathfinder> pathfinder_;
+    // map.snapshot 只需在登录时下发；预序列化一次，避免 500 人登录时
+    // 每次都重新构造 16 条矩形的 JSON 数组。
+    std::string map_snapshot_payload_;
+    // 本帧剩余 A* 扩展预算（由 tick_action 前重置，handler 内消费）。
+    int path_budget_remaining_{game::server::kServerPathBudgetPerTick};
 
     // 传输。
     std::unique_ptr<fw::IServerSessionListener> listener_;

@@ -144,6 +144,7 @@ add_library(game_domain STATIC
     game/domain/src/progression.cpp
     game/domain/src/quest.cpp
     game/domain/src/skill.cpp
+    game/domain/src/world_map.cpp
 )
 target_include_directories(game_domain PUBLIC game/domain/include)
 apply_project_warnings(game_domain)
@@ -265,6 +266,17 @@ if(WIN32)
 endif()
 apply_project_warnings(game-m5-chain-visual)
 apply_sanitizers(game-m5-chain-visual)
+
+# ============ 完整地图与权威 A* 可视化验收：真实帧 + 真实渲染器导出画面 ============
+add_executable(game-map-path-visual tools/map_pathfinding_visual.cpp)
+target_link_libraries(game-map-path-visual PRIVATE game_client game_apps game_server
+                      game_infrastructure game_domain game_protocol framework
+                      fw_sdl2 fw_sdl2_ttf fw_sdl2_mixer)
+if(WIN32)
+    target_compile_definitions(game-map-path-visual PRIVATE _WIN32_WINNT=0x0A00)
+endif()
+apply_project_warnings(game-map-path-visual)
+apply_sanitizers(game-map-path-visual)
 
 # ============ app_lib：示例业务（Task），依赖 framework ============
 add_library(app_lib STATIC

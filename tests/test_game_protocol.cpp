@@ -17,6 +17,7 @@
 #include "test_framework.hpp"
 
 using namespace game::protocol;
+using fw::Json;
 
 namespace {
 
@@ -424,4 +425,40 @@ TEST(protocol_contract_matches_golden_file) {
     }
     throw ::test::AssertionError(
         "协议契约与黄金文件行数不一致，请运行 game-config-tool protocol 重新生成。");
+}
+
+TEST(protocol_map_snapshot_schema_validates) {
+    Json payload = Json::Object{};
+    payload["map_id"] = Json(1.0);
+    payload["name"] = Json("test");
+    payload["columns"] = Json(64.0);
+    payload["rows"] = Json(64.0);
+    payload["spawn_x"] = Json(0.0);
+    payload["spawn_y"] = Json(0.0);
+    payload["rect_kinds"] = Json::Array{};
+    payload["rect_xs"] = Json::Array{};
+    payload["rect_ys"] = Json::Array{};
+    payload["rect_ws"] = Json::Array{};
+    payload["rect_hs"] = Json::Array{};
+    ASSERT_TRUE(validateMessagePayload(MessageType::MapSnapshot, payload).ok());
+
+    // 必填字段缺失必须拒绝。
+    Json incomplete = Json::Object{};
+    incomplete["map_id"] = Json(1.0);
+    incomplete["name"] = Json("test");
+    ASSERT_TRUE(!validateMessagePayload(MessageType::MapSnapshot, incomplete).ok());
+}
+
+TEST(protocol_move_path_schema_validates) {
+    Json payload = Json::Object{};
+    payload["entity_id"] = Json(1000.0);
+    payload["tick"] = Json(42.0);
+    payload["xs"] = Json::Array{};
+    payload["ys"] = Json::Array{};
+    payload["degraded"] = Json(false);
+    payload["status"] = Json("found");
+    ASSERT_TRUE(validateMessagePayload(MessageType::MovePath, payload).ok());
+
+    payload["status"] = Json("bogus");
+    ASSERT_TRUE(!validateMessagePayload(MessageType::MovePath, payload).ok());
 }

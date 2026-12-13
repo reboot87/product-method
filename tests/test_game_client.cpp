@@ -468,6 +468,54 @@ TEST(client_world_entity_snapshot_replaces_whole_set) {
     ASSERT_EQ(world.world_entities().size(), 0U);
 }
 
+TEST(client_world_consumes_map_snapshot) {
+    WorldState world;
+    ASSERT_TRUE(!world.has_map());
+
+    Json data = Json::Object{};
+    data["map_id"] = Json(1.0);
+    data["name"] = Json("青石镇");
+    data["columns"] = Json(20.0);
+    data["rows"] = Json(20.0);
+    data["spawn_x"] = Json(0.0);
+    data["spawn_y"] = Json(0.0);
+    data["rect_kinds"] = Json::Array{Json(4.0)};
+    data["rect_xs"] = Json::Array{Json(5.0)};
+    data["rect_ys"] = Json::Array{Json(0.0)};
+    data["rect_ws"] = Json::Array{Json(1.0)};
+    data["rect_hs"] = Json::Array{Json(10.0)};
+
+    fw::SessionMessage message;
+    message.type = "map.snapshot";
+    message.data = data;
+    world.apply_message(message);
+
+    ASSERT_TRUE(world.has_map());
+    ASSERT_EQ(world.map().name, std::string("青石镇"));
+    ASSERT_TRUE(world.map().is_blocked(5, 3));
+    ASSERT_TRUE(!world.map().is_blocked(6, 3));
+}
+
+TEST(client_world_tracks_authoritative_path) {
+    WorldState world;
+    Json data = Json::Object{};
+    data["entity_id"] = Json(1000.0);
+    data["tick"] = Json(7.0);
+    data["xs"] = Json::Array{Json(0.0), Json(3.0), Json(3.0)};
+    data["ys"] = Json::Array{Json(0.0), Json(0.0), Json(4.0)};
+    data["status"] = Json("found");
+    data["degraded"] = Json(false);
+
+    fw::SessionMessage message;
+    message.type = "move.path";
+    message.data = data;
+    world.apply_message(message);
+
+    ASSERT_EQ(world.path().waypoints.size(), 3U);
+    ASSERT_EQ(world.path().status, std::string("found"));
+    ASSERT_TRUE(!world.path().degraded);
+}
+
 TEST(client_world_consumes_kill_reward_and_level) {
     WorldState world;
     Json data = Json::Object{};

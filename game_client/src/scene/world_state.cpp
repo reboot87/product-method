@@ -37,7 +37,29 @@ void trim_back(std::vector<T>* values, std::size_t limit) {
     }
 }
 
+// 与 game/domain/world_map.hpp 的 TerrainKind 数值对齐；客户端不引入领域依赖。
+constexpr int kTerrainWater = 3;
+constexpr int kTerrainWall = 4;
+constexpr int kTerrainForest = 5;
+
 } // namespace
+
+int MapView::terrain_at(int x, int y) const {
+    if (!received || x < 0 || y < 0 || x >= columns || y >= rows) return -1;
+    int result = 0;  // 默认草地
+    for (const auto& rect : rects) {
+        if (x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h) {
+            result = rect.kind;
+        }
+    }
+    return result;
+}
+
+bool MapView::is_blocked(int x, int y) const {
+    const int kind = terrain_at(x, y);
+    return kind < 0 || kind == kTerrainWater || kind == kTerrainWall ||
+           kind == kTerrainForest;
+}
 
 WorldState::WorldState() = default;
 
@@ -50,6 +72,10 @@ void WorldState::apply_message(const fw::SessionMessage& message) {
         apply_login_result(data);
     } else if (message.type == "session.error") {
         set_error_text(text(data, "message", "服务端错误"));
+    } else if (message.type == "map.snapshot") {
+        apply_map_snapshot(data);
+    } else if (message.type == "move.path") {
+        apply_move_path(data);
     } else if (message.type == "move.update") {
         apply_move_update(data);
     } else if (message.type == "move.snapshot") {
@@ -121,6 +147,23 @@ void WorldState::update(std::chrono::steady_clock::time_point now, double dt_sec
     if (dt_seconds <= 0.0) return;
     const double capped_dt = std::min(dt_seconds, kMaxFrameDeltaMs / 1000.0);
 
+    // 本地预测沿权威 waypoint 序列推进：走到一个点再切下一个，
+    // 这样即使服务端 8Hz 广播，中间过程也不会直线穿墙。
+    if (has_local_player() && path_.entity_id == local_player_id_ &&
+        waypoint_cursor_ < path_.waypoints.size()) {
+        EntityState* local = find_entity(local_player_id_);
+        if (local != nullptr) {
+            const auto& point = path_.waypoints[waypoint_cursor_];
+            local->target_x = point.first;
+            local->target_y = point.second;
+            if (distance(local->render_x, local->render_y,
+                         point.first, point.second) <= kArrivalEpsilon &&
+                waypoint_cursor_ + 1 < path_.waypoints.size()) {
+                ++waypoint_cursor_;
+            }
+        }
+    }
+
     for (EntityState& entity : entities_) {
         const double speed = entity.local ? kDefaultMoveSpeedPerSecond
                                           : kDefaultInterpolationSpeedPerSecond;
@@ -186,6 +229,80 @@ void WorldState::set_error_text(std::string value) {
 void WorldState::toggle_inventory() { ui_.inventory_open = !ui_.inventory_open; }
 
 void WorldState::toggle_quest_tracker() { ui_.quest_tracker_open = !ui_.quest_tracker_open; }
+
+void WorldState::apply_map_snapshot(const fw::Json& data) {
+    const auto array = [&data](const char* key) -> const fw::Json::Array* {
+        if (!data.has(key) || !data.at(key).is_array()) return nullptr;
+        return &data.at(key).as_array();
+    };
+    const auto* kinds = array("rect_kinds");
+    const auto* xs = array("rect_xs");
+    const auto* ys = array("rect_ys");
+    const auto* ws = array("rect_ws");
+    const auto* hs = array("rect_hs");
+    if (kinds == nullptr || xs == nullptr || ys == nullptr || ws == nullptr || hs == nullptr) {
+        return;
+    }
+    MapView map;
+    map.map_id = uint_number(data, "map_id");
+    map.name = text(data, "name");
+    map.columns = static_cast<int>(number(data, "columns"));
+    map.rows = static_cast<int>(number(data, "rows"));
+    map.spawn_x = static_cast<int>(number(data, "spawn_x"));
+    map.spawn_y = static_cast<int>(number(data, "spawn_y"));
+    if (map.columns <= 0 || map.rows <= 0) return;
+
+    const std::size_t count = std::min({kinds->size(), xs->size(), ys->size(),
+                                        ws->size(), hs->size()});
+    map.rects.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        MapRect rect;
+        rect.kind = static_cast<int>((*kinds)[i].as_double());
+        rect.x = static_cast<int>((*xs)[i].as_double());
+        rect.y = static_cast<int>((*ys)[i].as_double());
+        rect.w = static_cast<int>((*ws)[i].as_double());
+        rect.h = static_cast<int>((*hs)[i].as_double());
+        map.rects.push_back(rect);
+    }
+    map.received = true;
+    map_ = std::move(map);
+    push_log("地图已加载: " + map_.name + " (" + std::to_string(map_.columns) + "x" +
+             std::to_string(map_.rows) + ")");
+}
+
+void WorldState::apply_move_path(const fw::Json& data) {
+    if (!data.has("xs") || !data.at("xs").is_array() ||
+        !data.has("ys") || !data.at("ys").is_array()) {
+        return;
+    }
+    PathView path;
+    path.entity_id = uint_number(data, "entity_id");
+    path.tick = uint_number(data, "tick");
+    path.status = text(data, "status");
+    path.degraded = data.has("degraded") && data.at("degraded").is_bool() &&
+                    data.at("degraded").as_bool();
+    const auto& xs = data.at("xs").as_array();
+    const auto& ys = data.at("ys").as_array();
+    const std::size_t count = std::min(xs.size(), ys.size());
+    path.waypoints.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        path.waypoints.emplace_back(xs[i].as_double(), ys[i].as_double());
+    }
+    const bool relevant = path.entity_id == local_player_id_ || !has_local_player();
+    path_ = std::move(path);
+    waypoint_cursor_ = 0;
+    if (!relevant || path_.waypoints.empty()) return;
+
+    // 本地预测沿服务端同一条路径走，而不是直线切过墙角。
+    EntityState* local = find_entity(local_player_id_);
+    if (local != nullptr) {
+        local->target_x = path_.waypoints.front().first;
+        local->target_y = path_.waypoints.front().second;
+    }
+    push_log(std::string("权威路径 ") + path_.status + "：" +
+             std::to_string(path_.waypoints.size()) + " 个路点" +
+             (path_.degraded ? "（已降级为直线）" : ""));
+}
 
 void WorldState::apply_login_result(const fw::Json& data) {
     local_player_id_ = uint_number(data, "player_id");

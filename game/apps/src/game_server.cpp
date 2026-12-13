@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <optional>
 #include <thread>
 
@@ -76,7 +77,16 @@ fw::Result<void> GameServer::start() {
     }
     game_config_ = config.value();
 
-    // 1a) 装配应用用例层与演示世界（随机种子固定，便于复盘）。
+    // 1a) 装配完整地图与服务端权威 A* 寻路器。
+    //     地图与 NavGrid 来自同一份矩形表，保证"看到的墙就是走不过去的墙"。
+    world_map_ = game_config_.world_map;
+    game::domain::PathfindingRules path_rules;
+    path_rules.maxExpandedNodes = kServerMaxPathExpandedNodes;
+    path_rules.cacheCapacity = kServerPathCacheCapacity;
+    pathfinder_ = std::make_unique<game::domain::Pathfinder>(world_map_.nav_grid(), path_rules);
+    build_map_snapshot();
+
+    // 1b) 装配应用用例层与演示世界（随机种子固定，便于复盘）。
     install_gameplay();
 
     // 2) 打开存档库（含 schema 迁移）。
@@ -129,6 +139,8 @@ fw::Result<void> GameServer::start() {
                                             game::server::kMicrosPerMilli);
         refresh_gauges();
         flush_disconnects();
+        // 帧末重置下一帧的 A* 扩展预算（handler 在本帧早于 tick_action 执行）。
+        path_budget_remaining_ = kServerPathBudgetPerTick;
     });
 
     // 5) 帧末广播：把本帧产出的消息写回各会话。
@@ -352,6 +364,7 @@ void GameServer::install_gameplay() {
     tables.war = &game_config_.war;
     tables.war_objectives = &game_config_.warObjectives;
     tables.monsters = &game_config_.monsters;
+    tables.world_map = &world_map_;
     gameplay_ = std::make_unique<game::application::GameplayUseCases>(tables, *gameplay_rng_);
     gameplay_->seed_world();
     // 国战计时起点：服务端世界初始化时刻，供 war.result 的 duration_ms 使用。
@@ -449,9 +462,41 @@ void GameServer::push_login_snapshots(game::server::DispatchContext& ctx,
     scores["tick"] = fw::Json(static_cast<double>(ctx.tick()));
     ctx.push("war.score_snapshot", std::move(scores));
 
+    // 完整地图快照：客户端据此绘制真实地形（水域/墙体/密林不可通行），
+    // 不再用本地程序化假地图；与服务端 NavGrid 同源。
+    ctx.push_raw("map.snapshot", map_snapshot_payload_);
+
     // 权威怪物/掉落实体快照：登录后立即能看见并击杀怪物（M5 前置）。
     const auto entity_snapshot = gameplay_->entity_snapshot_for(record.player_id);
     ctx.push(entity_snapshot.type, entity_snapshot.payload);
+}
+
+void GameServer::build_map_snapshot() {
+    fw::Json kinds = fw::Json::Array{};
+    fw::Json xs = fw::Json::Array{};
+    fw::Json ys = fw::Json::Array{};
+    fw::Json ws = fw::Json::Array{};
+    fw::Json hs = fw::Json::Array{};
+    for (const auto& rect : world_map_.rects()) {
+        kinds.push_back(fw::Json(static_cast<double>(rect.kind)));
+        xs.push_back(fw::Json(static_cast<double>(rect.x)));
+        ys.push_back(fw::Json(static_cast<double>(rect.y)));
+        ws.push_back(fw::Json(static_cast<double>(rect.w)));
+        hs.push_back(fw::Json(static_cast<double>(rect.h)));
+    }
+    fw::Json payload = fw::Json::Object{};
+    payload["map_id"] = fw::Json(static_cast<double>(world_map_.id()));
+    payload["name"] = fw::Json(world_map_.name());
+    payload["columns"] = fw::Json(static_cast<double>(world_map_.columns()));
+    payload["rows"] = fw::Json(static_cast<double>(world_map_.rows()));
+    payload["spawn_x"] = fw::Json(static_cast<double>(world_map_.spawn().x));
+    payload["spawn_y"] = fw::Json(static_cast<double>(world_map_.spawn().y));
+    payload["rect_kinds"] = std::move(kinds);
+    payload["rect_xs"] = std::move(xs);
+    payload["rect_ys"] = std::move(ys);
+    payload["rect_ws"] = std::move(ws);
+    payload["rect_hs"] = std::move(hs);
+    map_snapshot_payload_ = payload.dump();
 }
 
 void GameServer::persist_player(const PlayerRecord& record) {
@@ -518,6 +563,9 @@ void GameServer::bindHandlers() {
                 record.class_id = 0;
                 record.level = 1;
                 record.allocated_stats.assign(game::domain::kStatCount, 0);
+                // 新角色从地图配置的出生点进入世界；存档中的旧角色保持原坐标。
+                record.x = world_map_.spawn().x;
+                record.y = world_map_.spawn().y;
                 if (!repository_->create(record).ok()) {
                     *outcome = DispatchOutcome::Rejected;
                     return;
@@ -588,45 +636,120 @@ void GameServer::bindHandlers() {
             *outcome = DispatchOutcome::Ok;
         });
 
-    // 移动：客户端只提交意图目标点；服务端逐帧推进权威位置。
-    //
-    // 这里不直接改坐标、不落库——否则角色会在收到请求时瞬移到终点。
-    // 立即回一帧当前位置作为"请求已接受"的确认；后续每帧由 advance_movements
-    // 广播中间位置，直到到达。这样客户端能看到连续的走路过程。
+    // 移动：客户端只提交意图目标点；服务端做权威可达性校验 + A* 寻路，
+    // 再逐 waypoint 推进权威位置。绝不直接改坐标——否则角色瞬移到终点。
+    // move.update 是"当前位置确认帧"，move.path 下发完整规划路径供客户端绘制。
     dispatcher_.register_handler(
         "move.request", [this](DispatchContext& ctx, const fw::Json& payload,
                                DispatchOutcome* outcome) {
             const auto target_x = static_cast<std::int32_t>(payload.at("target_x").as_double());
             const auto target_y = static_cast<std::int32_t>(payload.at("target_y").as_double());
-
-            if (!movements_.set_target(ctx.player_id(), target_x, target_y)) {
-                // 目标与当前点重合：无需广播中间位置，但仍回一帧确认。
-                const auto state = movements_.find(ctx.player_id());
-                if (!state.has_value()) {
-                    *outcome = DispatchOutcome::Rejected;
-                    return;
-                }
-                fw::Json ack = fw::Json::Object{};
-                ack["entity_id"] = fw::Json(static_cast<double>(ctx.player_id()));
-                ack["x"] = fw::Json(state->x);
-                ack["y"] = fw::Json(state->y);
-                ack["tick"] = fw::Json(static_cast<double>(ctx.tick()));
-                ctx.reply("move.update", ack);
-                *outcome = DispatchOutcome::Ok;
-                return;
-            }
-
             const auto state = movements_.find(ctx.player_id());
             if (!state.has_value()) {
                 *outcome = DispatchOutcome::Rejected;
                 return;
             }
+            metrics_.add_path_requests();
+
+            // 1) 目标合法性：越界/落在阻挡地形（水域/墙体/密林）直接拒绝，
+            //    不给出"看起来能走过去"的错误暗示。
+            const auto goal = game::domain::GridPos{target_x, target_y};
+            if (!world_map_.in_bounds(goal.x, goal.y) || world_map_.is_blocked(goal.x, goal.y)) {
+                fw::Json error = fw::Json::Object{};
+                error["code"] = fw::Json(static_cast<double>(kProtocolErrorCode));
+                error["message"] = fw::Json(std::string("目标不可达：越界或阻挡地形"));
+                ctx.reply("session.error", std::move(error));
+                metrics_.add_path_rejected();
+                *outcome = DispatchOutcome::Rejected;
+                return;
+            }
+
+            // 2) 服务端 A*：起点用权威坐标所在格。
+            const auto start = game::domain::GridPos{
+                static_cast<int>(std::floor(state->x)),
+                static_cast<int>(std::floor(state->y))};
+            // 直线可见时无需 A*：绝大多数日常点击（同一区域内）走这条快路径，
+            // 500 人压测也不会把逻辑帧预算耗在搜索上。
+            const bool clear_line = pathfinder_->hasClearLine(start, goal);
+            game::domain::PathResult result;
+            if (!clear_line) {
+                // 用本帧剩余预算作为本次寻路上限：先到先得，超出即降级。
+                pathfinder_->set_max_expanded_nodes(std::max(
+                    1, std::min(kServerMaxPathExpandedNodes, path_budget_remaining_)));
+                result = pathfinder_->findPath(start, goal);
+                path_budget_remaining_ =
+                    std::max(0, path_budget_remaining_ - result.expandedNodes);
+            }
+
+            std::vector<game::server::Waypoint> waypoints;
+            std::string status;
+            bool degraded = false;
+            if (clear_line || result.ok()) {
+                if (!clear_line) {
+                    // A* 路径含起点；逐格推进保证不穿墙。
+                    waypoints.reserve(result.path.size());
+                    for (const auto& cell : result.path) {
+                        waypoints.push_back({static_cast<double>(cell.x),
+                                             static_cast<double>(cell.y)});
+                    }
+                }
+                // 补上精确终点（同一格内目标可能不等于格心）。
+                waypoints.push_back({static_cast<double>(target_x),
+                                     static_cast<double>(target_y)});
+                status = "found";
+                metrics_.add_path_found();
+            } else if (result.degraded || result.status == game::domain::PathStatus::BudgetExceeded) {
+                // 明确降级：超预算时用直线，必须有日志与指标（方案 5 要求）。
+                waypoints.push_back({static_cast<double>(target_x),
+                                     static_cast<double>(target_y)});
+                status = "degraded";
+                degraded = true;
+                metrics_.add_path_degraded();
+                // 采样打印：压测下全量日志的 IO 会把 tick P99 推爆，
+                // 计数由指标完整记录，日志只保留抽样用于排障。
+                if (metrics_.path_degraded() % kPathDegradeLogSampleRate == 1) {
+                    std::fprintf(stderr,
+                                 "[game-server] A* 降级为直线: player=%llu tick=%llu "
+                                 "start=(%d,%d) goal=(%d,%d) expanded=%d\n",
+                                 static_cast<unsigned long long>(ctx.player_id()),
+                                 static_cast<unsigned long long>(ctx.tick()),
+                                 start.x, start.y, goal.x, goal.y, result.expandedNodes);
+                }
+            } else {
+                fw::Json error = fw::Json::Object{};
+                error["code"] = fw::Json(static_cast<double>(kProtocolErrorCode));
+                error["message"] = fw::Json(std::string("目标不可达：没有连通路径"));
+                ctx.reply("session.error", std::move(error));
+                metrics_.add_path_rejected();
+                *outcome = DispatchOutcome::Rejected;
+                return;
+            }
+
+            movements_.set_path(ctx.player_id(), waypoints);
+
+            // 确认帧：当前位置，不是终点。
             fw::Json ack = fw::Json::Object{};
             ack["entity_id"] = fw::Json(static_cast<double>(ctx.player_id()));
             ack["x"] = fw::Json(state->x);
             ack["y"] = fw::Json(state->y);
             ack["tick"] = fw::Json(static_cast<double>(ctx.tick()));
             ctx.reply("move.update", ack);
+
+            // 权威路径：客户端据此绘制路线，本地预测沿同一串 waypoint 推进。
+            fw::Json xs = fw::Json::Array{};
+            fw::Json ys = fw::Json::Array{};
+            for (const auto& point : waypoints) {
+                xs.push_back(fw::Json(point.x));
+                ys.push_back(fw::Json(point.y));
+            }
+            fw::Json path = fw::Json::Object{};
+            path["entity_id"] = fw::Json(static_cast<double>(ctx.player_id()));
+            path["tick"] = fw::Json(static_cast<double>(ctx.tick()));
+            path["xs"] = std::move(xs);
+            path["ys"] = std::move(ys);
+            path["status"] = fw::Json(status);
+            path["degraded"] = fw::Json(degraded);
+            ctx.reply("move.path", std::move(path));
             *outcome = DispatchOutcome::Ok;
         });
 

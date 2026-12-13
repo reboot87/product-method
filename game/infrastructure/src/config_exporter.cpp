@@ -56,6 +56,7 @@ const std::vector<std::string>& configTableFiles() {
     static const std::vector<std::string> files = {
         "classes.json", "skills.json", "equipment.json", "items.json",
         "progression.json", "combat.json", "quests.json", "monsters.json", "war.json",
+        "map.json",
     };
     return files;
 }

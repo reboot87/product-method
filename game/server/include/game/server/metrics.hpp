@@ -107,6 +107,26 @@ public:
         disconnects_total_.fetch_add(n, std::memory_order_relaxed);
     }
 
+    // 权威寻路：请求数、成功数、降级数、拒绝数、缓存命中数。
+    void add_path_requests(std::uint64_t n = 1) noexcept {
+        path_requests_.fetch_add(n, std::memory_order_relaxed);
+    }
+    void add_path_found(std::uint64_t n = 1) noexcept {
+        path_found_.fetch_add(n, std::memory_order_relaxed);
+    }
+    void add_path_degraded(std::uint64_t n = 1) noexcept {
+        path_degraded_.fetch_add(n, std::memory_order_relaxed);
+    }
+    void add_path_rejected(std::uint64_t n = 1) noexcept {
+        path_rejected_.fetch_add(n, std::memory_order_relaxed);
+    }
+    std::uint64_t path_requests() const noexcept {
+        return path_requests_.load(std::memory_order_relaxed);
+    }
+    std::uint64_t path_degraded() const noexcept {
+        return path_degraded_.load(std::memory_order_relaxed);
+    }
+
     // 渲染为 Prometheus 文本格式。
     std::string render() const;
 
@@ -127,6 +147,11 @@ private:
     std::atomic<std::uint64_t> messages_rejected_{0};
     std::atomic<std::uint64_t> connections_total_{0};
     std::atomic<std::uint64_t> disconnects_total_{0};
+
+    std::atomic<std::uint64_t> path_requests_{0};
+    std::atomic<std::uint64_t> path_found_{0};
+    std::atomic<std::uint64_t> path_degraded_{0};
+    std::atomic<std::uint64_t> path_rejected_{0};
 };
 
 } // namespace game::server

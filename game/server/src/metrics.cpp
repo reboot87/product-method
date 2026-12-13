@@ -166,6 +166,19 @@ std::string ServerMetrics::render() const {
     out << "game_disconnects_total " << disconnects_total_.load(std::memory_order_relaxed)
         << "\n";
 
+    out << "# HELP game_path_requests_total 服务端权威寻路请求总数\n";
+    out << "# TYPE game_path_requests_total counter\n";
+    out << "game_path_requests_total " << path_requests_.load(std::memory_order_relaxed) << "\n";
+    out << "# HELP game_path_found_total A* 成功找到路径的次数\n";
+    out << "# TYPE game_path_found_total counter\n";
+    out << "game_path_found_total " << path_found_.load(std::memory_order_relaxed) << "\n";
+    out << "# HELP game_path_degraded_total 超出节点预算降级为直线的次数\n";
+    out << "# TYPE game_path_degraded_total counter\n";
+    out << "game_path_degraded_total " << path_degraded_.load(std::memory_order_relaxed) << "\n";
+    out << "# HELP game_path_rejected_total 目标非法或不可达被拒绝的次数\n";
+    out << "# TYPE game_path_rejected_total counter\n";
+    out << "game_path_rejected_total " << path_rejected_.load(std::memory_order_relaxed) << "\n";
+
     // 延迟直方图：Prometheus 的 _bucket / _sum / _count 三件套。
     tick_latency_.render("game_tick_latency_ms", "逻辑帧处理延迟", out);
     message_latency_.render("game_message_latency_ms", "消息处理延迟", out);

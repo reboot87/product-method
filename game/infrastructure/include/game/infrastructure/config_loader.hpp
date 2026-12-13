@@ -18,6 +18,7 @@
 #include "game/domain/progression.hpp"
 #include "game/domain/quest.hpp"
 #include "game/domain/skill.hpp"
+#include "game/domain/world_map.hpp"
 
 namespace game::infrastructure {
 
@@ -37,6 +38,8 @@ struct GameConfig {
     std::vector<game::domain::EquipmentTemplate> itemTemplates;
     // 怪物模板表（配置驱动的 AI 与掉落）。
     game::domain::MonsterTable monsters;
+    // 完整世界地图（地形矩形 + 由同一份数据构建的 NavGrid）。
+    game::domain::WorldMap world_map;
 };
 
 // 从目录加载全部配置表。
@@ -57,6 +60,8 @@ fw::Result<std::vector<game::domain::EquipmentTemplate>> loadItemTemplates(
     const std::string& filePath);
 // 怪物模板表（config/game/monsters.json）。含 AI 参数与掉落表。
 fw::Result<game::domain::MonsterTable> loadMonsterTable(const std::string& filePath);
+// 世界地图（config/game/map.json）：地形矩形按数组顺序叠加。
+fw::Result<game::domain::WorldMap> loadWorldMap(const std::string& filePath);
 
 // 校验整套配置的引用完整性：
 // 职业初始技能必须存在、技能前置必须存在、装备套装必须存在、

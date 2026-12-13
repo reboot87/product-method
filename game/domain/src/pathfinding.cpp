@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <queue>
+#include <unordered_map>
 
 namespace game::domain {
 
@@ -133,14 +134,19 @@ PathResult Pathfinder::findPath(const GridPos& start, const GridPos& goal) const
     ++cacheMisses_;
 
     const int width = grid_->columns();
-    const int height = grid_->rows();
-    const std::size_t totalCells = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
 
-    // gScore: 从起点到该格的最短代价。fScore: g + h。
-    std::vector<int> gScore(totalCells, -1);
-    std::vector<int> fScore(totalCells, -1);
-    std::vector<std::int32_t> cameFrom(totalCells, -1);
-    std::vector<bool> closed(totalCells, false);
+    // 稀疏节点表：只记录实际访问过的格子。
+    // 原实现为整张地图分配 4 个 dense 数组（256×256 地图每次约 850KB），
+    // 500 人同屏时每次寻路都重新分配会让 tick P99 直接越界；用稀疏表后
+    // 内存与"扩展节点数"成正比，与地图尺寸无关。
+    struct Node {
+        int g{-1};
+        int f{-1};
+        std::int32_t came_from{-1};
+        bool closed{false};
+    };
+    std::unordered_map<std::size_t, Node> nodes;
+    nodes.reserve(static_cast<std::size_t>(rules_.maxExpandedNodes) * 8 + 16);
 
     const auto indexOf = [width](int x, int y) {
         return static_cast<std::size_t>(x + y * width);
@@ -152,9 +158,9 @@ PathResult Pathfinder::findPath(const GridPos& start, const GridPos& goal) const
 
     const std::size_t startIndex = indexOf(start.x, start.y);
     const std::size_t goalIndex = indexOf(goal.x, goal.y);
-    gScore[startIndex] = 0;
-    fScore[startIndex] = heuristic(goal.x - start.x, goal.y - start.y, rules_.allowDiagonal);
-    open.push({{fScore[startIndex], 0}, startIndex});
+    nodes[startIndex].g = 0;
+    nodes[startIndex].f = heuristic(goal.x - start.x, goal.y - start.y, rules_.allowDiagonal);
+    open.push({{nodes[startIndex].f, 0}, startIndex});
 
     const int directionCount = rules_.allowDiagonal ? 8 : 4;
     int expanded = 0;
@@ -163,10 +169,11 @@ PathResult Pathfinder::findPath(const GridPos& start, const GridPos& goal) const
         const Entry current = open.top();
         open.pop();
         const std::size_t currentIndex = current.second;
-        if (closed[currentIndex]) {
+        auto currentNode = nodes.find(currentIndex);
+        if (currentNode == nodes.end() || currentNode->second.closed) {
             continue;
         }
-        closed[currentIndex] = true;
+        currentNode->second.closed = true;
         ++expanded;
 
         if (currentIndex == goalIndex) {
@@ -177,7 +184,8 @@ PathResult Pathfinder::findPath(const GridPos& start, const GridPos& goal) const
                 const int nx = node % width;
                 const int ny = node / width;
                 path.push_back(GridPos{nx, ny});
-                node = cameFrom[static_cast<std::size_t>(node)];
+                const auto found = nodes.find(static_cast<std::size_t>(node));
+                node = found == nodes.end() ? -1 : found->second.came_from;
             }
             std::reverse(path.begin(), path.end());
 
@@ -209,6 +217,8 @@ PathResult Pathfinder::findPath(const GridPos& start, const GridPos& goal) const
         const auto gridWidth = static_cast<std::size_t>(width);
         const int currentX = static_cast<int>(currentIndex % gridWidth);
         const int currentY = static_cast<int>(currentIndex / gridWidth);
+        // 拷贝当前 g 值：下面的 nodes.emplace 可能触发 rehash，使迭代器失效。
+        const int currentG = currentNode->second.g;
 
         for (int d = 0; d < directionCount; ++d) {
             const int nx = currentX + kDirections[d][0];
@@ -225,20 +235,25 @@ PathResult Pathfinder::findPath(const GridPos& start, const GridPos& goal) const
             }
 
             const std::size_t neighborIndex = indexOf(nx, ny);
-            if (closed[neighborIndex]) {
+            auto neighborIt = nodes.find(neighborIndex);
+            if (neighborIt != nodes.end() && neighborIt->second.closed) {
                 continue;
             }
 
             // 斜向代价 1414，直向 1000。
             const int stepCost = (kDirections[d][0] != 0 && kDirections[d][1] != 0) ? kStepCostDiagonal : kStepCostStraight;
-            const int tentativeG = gScore[currentIndex] + stepCost;
+            const int tentativeG = currentG + stepCost;
 
-            if (gScore[neighborIndex] < 0 || tentativeG < gScore[neighborIndex]) {
-                gScore[neighborIndex] = tentativeG;
-                cameFrom[neighborIndex] = static_cast<std::int32_t>(currentIndex);
+            if (neighborIt == nodes.end() || tentativeG < neighborIt->second.g) {
                 const int h = heuristic(goal.x - nx, goal.y - ny, rules_.allowDiagonal);
-                fScore[neighborIndex] = tentativeG + h;
-                open.push({{fScore[neighborIndex], tentativeG}, neighborIndex});
+                const int neighborF = tentativeG + h;
+                if (neighborIt == nodes.end()) {
+                    neighborIt = nodes.emplace(neighborIndex, Node{}).first;
+                }
+                neighborIt->second.g = tentativeG;
+                neighborIt->second.f = neighborF;
+                neighborIt->second.came_from = static_cast<std::int32_t>(currentIndex);
+                open.push({{neighborF, tentativeG}, neighborIndex});
             }
         }
     }

@@ -150,12 +150,38 @@ void GameplayUseCases::seed_world() {
                 monster.defense = templ.defense;
                 monster.experience_reward = templ.experience_reward;
                 monster.silver_reward = templ.silver_reward;
-                // 首个模板靠近 (1,1)，后续模板依次错开，避免全部堆叠。
-                const std::int32_t spawn =
+                // 首个模板靠近出生点，后续模板依次错开，避免全部堆叠。
+                // 有权威地图时以 map.json 的出生点为基准（旧行为等价于出生点
+                // 在 (0,0)：首只怪落在对角 1 格）；无地图时回退到编号偏移，
+                // 兼容不加载配置的领域夹具。
+                const std::int32_t offset =
                     static_cast<std::int32_t>(templ.id % kMonsterSpawnStride) +
                     static_cast<std::int32_t>(index);
-                monster.x = spawn;
-                monster.y = spawn;
+                const std::int32_t base_x = tables_.world_map != nullptr
+                                                ? tables_.world_map->spawn().x : 0;
+                const std::int32_t base_y = tables_.world_map != nullptr
+                                                ? tables_.world_map->spawn().y : 0;
+                monster.x = base_x + offset;
+                monster.y = base_y + offset;
+                // 出生点必须落在可通行地形：沿对角线搜索最近的空地。
+                // 怪物 AI 是格点移动，刷在水里会永远卡住。
+                if (tables_.world_map != nullptr) {
+                    for (int radius = 0; radius < 32 && tables_.world_map->is_blocked(
+                             monster.x, monster.y); ++radius) {
+                        const int candidate = offset + radius + 1;
+                        if (tables_.world_map->in_bounds(base_x + candidate, base_y + candidate) &&
+                            !tables_.world_map->is_blocked(base_x + candidate, base_y + candidate)) {
+                            monster.x = base_x + candidate;
+                            monster.y = base_y + candidate;
+                        } else if (tables_.world_map->in_bounds(base_x + offset - radius - 1,
+                                                                base_y + offset) &&
+                                   !tables_.world_map->is_blocked(base_x + offset - radius - 1,
+                                                                  base_y + offset)) {
+                            monster.x = base_x + offset - radius - 1;
+                            monster.y = base_y + offset;
+                        }
+                    }
+                }
                 monster.home_x = monster.x;
                 monster.home_y = monster.y;
                 monster.patrol_x = monster.x;

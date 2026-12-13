@@ -76,11 +76,12 @@ FieldSpec makeEntityArray(std::string_view name, bool required) {
 }
 
 FieldSpec makeInt64Array(std::string_view name, bool required,
-                         std::int64_t min_value, std::int64_t max_value) {
+                         std::int64_t min_value, std::int64_t max_value,
+                         std::size_t max_count = kMaxArrayCount) {
     FieldSpec spec = makeField(name, FieldType::Int64Array, required);
     spec.min_value = min_value;
     spec.max_value = max_value;
-    spec.max_count = kMaxArrayCount;
+    spec.max_count = max_count;
     return spec;
 }
 
@@ -557,6 +558,45 @@ MessageSchema makePlayerDead() {
     return schema;
 }
 
+MessageSchema makeMapSnapshot() {
+    MessageSchema schema;
+    schema.type = MessageType::MapSnapshot;
+    schema.name = "map.snapshot";
+    schema.group = MessageGroup::Movement;
+    schema.direction = MessageDirection::ServerToClient;
+    schema.fields = {
+        makeNumber("map_id", FieldType::Uint64, true, 0, kMaxEntityId),
+        makeString("name", true, kMaxPlayerNameLength),
+        makeNumber("columns", FieldType::Int64, true, 1, 4096),
+        makeNumber("rows", FieldType::Int64, true, 1, 4096),
+        makeNumber("spawn_x", FieldType::Int64, true, kMinWorldCoordinate, kMaxWorldCoordinate),
+        makeNumber("spawn_y", FieldType::Int64, true, kMinWorldCoordinate, kMaxWorldCoordinate),
+        makeInt64Array("rect_kinds", true, 0, static_cast<std::int64_t>(255), kMaxArrayCount),
+        makeInt64Array("rect_xs", true, 0, 4096, kMaxArrayCount),
+        makeInt64Array("rect_ys", true, 0, 4096, kMaxArrayCount),
+        makeInt64Array("rect_ws", true, 1, 4096, kMaxArrayCount),
+        makeInt64Array("rect_hs", true, 1, 4096, kMaxArrayCount),
+    };
+    return schema;
+}
+
+MessageSchema makeMovePath() {
+    MessageSchema schema;
+    schema.type = MessageType::MovePath;
+    schema.name = "move.path";
+    schema.group = MessageGroup::Movement;
+    schema.direction = MessageDirection::ServerToClient;
+    schema.fields = {
+        makeNumber("entity_id", FieldType::Uint64, true, kMinEntityId, kMaxEntityId),
+        makeNumber("tick", FieldType::Uint64, true, 0, kMaxTick),
+        makeInt64Array("xs", true, kMinWorldCoordinate, kMaxWorldCoordinate, kMaxArrayCount),
+        makeInt64Array("ys", true, kMinWorldCoordinate, kMaxWorldCoordinate, kMaxArrayCount),
+        makeField("degraded", FieldType::Bool, true),
+        makeEnum("status", true, {"found", "degraded", "unreachable", "invalid_target"}),
+    };
+    return schema;
+}
+
 const std::vector<MessageSchema>& buildSchemas() {
     static const std::vector<MessageSchema> schemas = {
         makeSessionHello(),       makeSessionHelloOk(),    makeSessionError(),
@@ -570,6 +610,7 @@ const std::vector<MessageSchema>& buildSchemas() {
         makeChatBroadcast(),      makeWarScoreSnapshot(),  makeWarContribute(),
         makeWarObjectiveState(),  makeWarResult(),         makeMoveSnapshot(),
         makeEntitySnapshot(),     makeCombatKillReward(),  makePlayerDead(),
+        makeMapSnapshot(),        makeMovePath(),
     };
     return schemas;
 }

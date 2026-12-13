@@ -47,6 +47,20 @@ inline constexpr std::int64_t kHeartbeatIntervalMs = 5000;
 // 会话心跳超时：超过此时长没收到任何数据即判定失联。
 inline constexpr std::int64_t kHeartbeatTimeoutMs = 15000;
 
+// 服务端 A* 单次寻路的节点预算：600 节点足以绕过城镇墙体、
+// 河道桥头等常见障碍；更大范围的长距离寻路走降级策略。
+inline constexpr int kServerMaxPathExpandedNodes = 600;
+// 单帧全服 A* 扩展节点总预算。
+// 关键：500 人同屏时会有大量并发寻路请求，若每人都跑满 600 节点，
+// 单帧就要做 30 万次节点扩展，tick P99 必然越过 16.6ms。
+// 这里按"先到先得"分配全帧预算，用尽后剩余请求明确降级为直线，
+// 并记录指标——这是方案 5 要求的确定性超时/降级策略。
+inline constexpr int kServerPathBudgetPerTick = 2048;
+// 路径缓存条目上限（按 起点,终点,地图版本 复用）。
+inline constexpr std::size_t kServerPathCacheCapacity = 8192;
+// 降级日志采样间隔：全量打印会让 500 人压测的 stderr 成为瓶颈。
+inline constexpr std::uint64_t kPathDegradeLogSampleRate = 100;
+
 // 单帧最多处理的入站消息数。
 inline constexpr std::size_t kMaxInboundPerTick = 1024;
 

@@ -69,7 +69,7 @@ std::uint32_t tile_hash(int x, int y, std::uint32_t salt) {
     return value;
 }
 
-enum class Terrain { Grass, GrassDeep, Road, Plaza, Water, Bank };
+enum class Terrain { Grass, GrassDeep, Road, Plaza, Water, Bank, Wall };
 
 // 河流中心线：随 x 正弦弯曲，避免第一版的水平直线水带。
 double river_center_y(int tx) {
@@ -258,6 +258,21 @@ struct SdlRenderer::Impl {
                     seed = seed * 1664525u + 1013904223u;
                     const int y = static_cast<int>(seed >> 16) % h;
                     circle_px(px, w, h, x, y, 1, color(kColorStone), fmt, true);
+                }
+                return;
+            }
+            if (kind == Terrain::Wall) {
+                // 砖墙：深灰底 + 错缝砖块 + 亮边，和道路明显区分。
+                rect_px(px, w, h, 0, 0, w, h, color(kColorWallBrick), fmt);
+                const int brick_w = 10;
+                const int brick_h = 8;
+                for (int y = 0; y < h; y += brick_h) {
+                    rect_px(px, w, h, 0, y, w, 1, color(kColorWallShade), fmt);
+                    const int shift = ((y / brick_h) % 2) * (brick_w / 2);
+                    for (int x = shift; x < w; x += brick_w) {
+                        rect_px(px, w, h, x, y, 1, brick_h, color(kColorWallShade), fmt);
+                        rect_px(px, w, h, x + 1, y + 1, brick_w - 2, 1, color(kColorWall), fmt);
+                    }
                 }
                 return;
             }
@@ -644,7 +659,19 @@ struct SdlRenderer::Impl {
         }
     }
 
-    void draw_terrain(const Camera& camera) {
+    // 服务端地图的地形编号 -> 本地绘制种类。与 world_map.hpp 的 TerrainKind 对齐。
+    Terrain terrain_of(int kind) {
+        switch (kind) {
+        case 1: return Terrain::Road;
+        case 2: return Terrain::Plaza;
+        case 3: return Terrain::Water;
+        case 4: return Terrain::Wall;
+        case 5: return Terrain::GrassDeep;
+        default: return Terrain::Grass;
+        }
+    }
+
+    void draw_terrain(const WorldState& world, const Camera& camera) {
         const int tile = kDefaultTilePixels;
         const double origin_x = width / 2.0 - camera.x() * tile;
         const double origin_y = height / 2.0 - camera.y() * tile;
@@ -654,7 +681,16 @@ struct SdlRenderer::Impl {
         const int last_y = first_y + static_cast<int>(std::ceil(height / tile)) + 3;
         for (int ty = first_y; ty <= last_y; ++ty) {
             for (int tx = first_x; tx <= last_x; ++tx) {
-                const Terrain kind = terrain_at(tx, ty);
+                // 优先用服务端权威地图；未收到 map.snapshot 时回退到本地
+                // 程序化地形（兼容旧测试与无地图配置的轻量场景）。
+                Terrain kind;
+                if (world.has_map()) {
+                    const int value = world.map().terrain_at(tx, ty);
+                    if (value < 0) continue;  // 地图外：留背景色，不画假地形。
+                    kind = terrain_of(value);
+                } else {
+                    kind = terrain_at(tx, ty);
+                }
                 const int variant = static_cast<int>(tile_hash(tx, ty, 0x77u) %
                                                      kTerrainTileVariants);
                 SDL_Texture* texture = terrain_texture(kind, variant);
@@ -798,6 +834,41 @@ struct SdlRenderer::Impl {
 
     // 本地主角：2 倍尺寸 + 脚下光环 + 头顶"你"标签，单独绘制在全部实体之上，
     // 保证任何场景里都是视觉焦点。这里只做渲染，不触碰任何权威状态。
+    // 绘制服务端 A* 规划的路线：青绿虚线 + 路点标记 + 终点旗帜。
+    // 这是"权威寻路"的可视证据：玩家能看到角色确实沿折线绕过墙体。
+    void draw_path(const WorldState& world, const Camera& camera) {
+        const PathView& path = world.path();
+        if (path.waypoints.size() < 2) return;
+        const SDL_Color line = path.degraded ? color(kColorHit) : color(kColorTarget);
+        SDL_SetRenderDrawColor(renderer, line.r, line.g, line.b, 200);
+        for (std::size_t i = 1; i < path.waypoints.size(); ++i) {
+            const double ax = camera.world_to_screen_x(path.waypoints[i - 1].first, width);
+            const double ay = camera.world_to_screen_y(path.waypoints[i - 1].second, height);
+            const double bx = camera.world_to_screen_x(path.waypoints[i].first, width);
+            const double by = camera.world_to_screen_y(path.waypoints[i].second, height);
+            // 手绘虚线：避免平台 SDL_RenderDrawLine 的线型 API 差异。
+            const double dx = bx - ax;
+            const double dy = by - ay;
+            const double length = std::hypot(dx, dy);
+            const int dashes = std::max(1, static_cast<int>(length / 12.0));
+            for (int d = 0; d < dashes; ++d) {
+                if (d % 2 != 0) continue;
+                const double t0 = static_cast<double>(d) / dashes;
+                const double t1 = static_cast<double>(d + 1) / dashes;
+                SDL_RenderDrawLine(renderer, static_cast<int>(ax + dx * t0),
+                                   static_cast<int>(ay + dy * t0),
+                                   static_cast<int>(ax + dx * t1),
+                                   static_cast<int>(ay + dy * t1));
+            }
+        }
+        for (const auto& point : path.waypoints) {
+            const int px = static_cast<int>(camera.world_to_screen_x(point.first, width));
+            const int py = static_cast<int>(camera.world_to_screen_y(point.second, height));
+            if (px < -8 || py < -8 || px > width + 8 || py > height + 8) continue;
+            circle_px_draw(px, py, 3, color(kColorText));
+        }
+    }
+
     void draw_local_player(const WorldState& world, const Camera& camera) {
         const EntityState* local = world.find_entity(world.local_player_id());
         if (local == nullptr) return;
@@ -976,12 +1047,15 @@ struct SdlRenderer::Impl {
             for (int col = 0; col < cells; ++col) {
                 const int tx = center_tile_x + col - kMinimapWorldRadius;
                 const int ty = center_tile_y + row - kMinimapWorldRadius;
-                const Terrain kind = terrain_at(tx, ty);
+                const Terrain kind = world.has_map()
+                                         ? terrain_of(world.map().terrain_at(tx, ty))
+                                         : terrain_at(tx, ty);
                 SDL_Color tile = color(kColorGrass);
                 if (kind == Terrain::Road || kind == Terrain::Plaza) tile = color(kColorStone);
                 if (kind == Terrain::Water) tile = color(kColorWater);
                 if (kind == Terrain::Bank) tile = color(kColorBank);
                 if (kind == Terrain::GrassDeep) tile = color(kColorGrassDeep);
+                if (kind == Terrain::Wall) tile = color(kColorWallBrick);
                 fill_rect(SDL_Rect{map.x + col * cell_size, map.y + row * cell_size,
                                    cell_size, cell_size}, tile);
             }
@@ -1435,7 +1509,7 @@ fw::Result<void> SdlRenderer::render(const WorldState& world, const Camera& came
     SDL_SetRenderDrawColor(impl_->renderer, background.r, background.g, background.b,
                            background.a);
     SDL_RenderClear(impl_->renderer);
-    impl_->draw_terrain(camera);
+    impl_->draw_terrain(world, camera);
 
     const auto now = impl_->has_animation_override ? impl_->animation_override
                                                    : std::chrono::steady_clock::now();
@@ -1446,6 +1520,7 @@ fw::Result<void> SdlRenderer::render(const WorldState& world, const Camera& came
     impl_->collect_entities(world, camera, items);
     impl_->collect_world_entities(world, camera, items);
     impl_->draw_sorted_items(items);
+    impl_->draw_path(world, camera);
     impl_->draw_entity_labels(world, camera);
     impl_->draw_world_entity_labels(world, camera);
     impl_->draw_local_player(world, camera);

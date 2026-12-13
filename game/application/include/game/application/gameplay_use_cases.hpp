@@ -21,6 +21,7 @@
 #include "game/domain/quest.hpp"
 #include "game/domain/rng.hpp"
 #include "game/domain/skill.hpp"
+#include "game/domain/world_map.hpp"
 #include "game/server/player_repository.hpp"
 
 namespace game::application {
@@ -38,6 +39,8 @@ struct GameplayTables {
     const game::domain::WarRules* war{nullptr};
     const std::vector<game::domain::WarObjective>* war_objectives{nullptr};
     const game::domain::MonsterTable* monsters{nullptr};
+    // 地图用于把怪物出生点约束到可通行地形（水域/墙体/密林不刷怪）。
+    const game::domain::WorldMap* world_map{nullptr};
 };
 
 // 服务端运行时中的怪物（配置驱动 + 确定性 AI）。

@@ -68,10 +68,13 @@ private:
     std::uint64_t version_{1};
 };
 
+// 单次寻路的默认节点预算。
+inline constexpr int kDefaultPathNodeBudget = 4000;
+
 // 寻路规则与预算。
 struct PathfindingRules {
     // 单次寻路允许扩展的最大节点数。超出则降级为直线移动。
-    int maxExpandedNodes{4000};
+    int maxExpandedNodes{kDefaultPathNodeBudget};
     // 是否允许斜向移动。
     bool allowDiagonal{true};
     // 缓存条目上限，超过后按 FIFO 淘汰，防止无限增长。
@@ -88,6 +91,12 @@ public:
 
     // 导航网格的共享句柄。
     const std::shared_ptr<NavGrid>& gridHandle() const { return grid_; }
+
+    // 临时覆盖单次寻路的节点预算（服务端按帧分配预算用）。
+    // 传入 <= 0 时恢复构造时的默认值。
+    void set_max_expanded_nodes(int limit) {
+        rules_.maxExpandedNodes = limit > 0 ? limit : kDefaultPathNodeBudget;
+    }
 
     // 计算路径。起点或终点非法时返回 InvalidTarget。
     // 超出节点预算时返回 BudgetExceeded 且 degraded=true，path 含起终点直线两点。

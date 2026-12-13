@@ -97,6 +97,12 @@ constexpr MessageDescriptor kDescriptors[] = {
      MessageDirection::ServerToClient},
     {MessageType::PlayerDead, "player.dead", MessageGroup::Combat,
      MessageDirection::ServerToClient},
+
+    // ---- 完整地图与权威寻路 ----
+    {MessageType::MapSnapshot, "map.snapshot", MessageGroup::Movement,
+     MessageDirection::ServerToClient},
+    {MessageType::MovePath, "move.path", MessageGroup::Movement,
+     MessageDirection::ServerToClient},
 };
 
 const MessageDescriptor& descriptorOf(MessageType type) {

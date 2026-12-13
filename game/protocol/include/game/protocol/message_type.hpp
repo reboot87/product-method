@@ -98,6 +98,11 @@ enum class MessageType : std::uint16_t {
     EntitySnapshot,       // 权威怪物/掉落实体快照
     CombatKillReward,     // 击杀奖励（经验/银两/等级）
     PlayerDead,           // 玩家死亡/复活计时
+
+    // ---- 完整地图与权威寻路 ----
+    // 追加在末尾以保持既有编号不变。
+    MapSnapshot,          // 完整地图快照（地形矩形，登录后下发一次）
+    MovePath,             // 服务端权威 A* 路径（waypoint 序列）
 };
 
 // 枚举的流式输出：便于日志、测试断言与协议调试。

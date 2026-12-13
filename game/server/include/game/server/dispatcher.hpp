@@ -53,6 +53,13 @@ public:
         tick_.send(session_id_, std::move(type), 0, payload.dump());
     }
 
+    // 主动推送已序列化的载荷（seq = 0）。
+    // 用于 map.snapshot 这类每条登录都相同的大载荷：预序列化一次复用，
+    // 避免 500 人同时登录时重复构造 JSON 数组。
+    void push_raw(std::string type, const std::string& serialized_payload) {
+        tick_.send(session_id_, std::move(type), 0, serialized_payload);
+    }
+
     // 发给另一个会话（seq = 0 的推送帧）。
     // 用于 AOI 广播：某个实体的状态变化要推给视野内的其他玩家。
     void broadcast_to(std::uint64_t target_session_id, std::string type, fw::Json payload) {

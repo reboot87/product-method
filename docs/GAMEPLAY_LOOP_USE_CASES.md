@@ -224,7 +224,7 @@ war.score_snapshot   国战阶段与三国积分
 |---|---|---|
 | 怪物领域模型 | `game/domain/monster.{hpp,cpp}` | 模板/运行时实体、确定性 AI 状态机（idle/patrol/chase/attack/dead）、按权重+概率的掉落表 roll；纯逻辑、Rng 注入 |
 | 怪物与道具配置 | `config/game/monsters.json`、`items.json` | 4 种怪物（灰狼/山贼/猛虎/山寨头目）含 AI 参数、经验/银两奖励与掉落表；3 件装备模板。此前 `equipmentTemplates` 从未加载，掉落拾取链路因此断开，本批补齐 |
-| 配置加载与校验 | `config_loader.{hpp,cpp}` | 加载怪物/道具表，`validateConfig` 校验掉落引用的装备模板必须存在；导出黄金文件纳入 9 张表 |
+| 配置加载与校验 | `config_loader.{hpp,cpp}` | 加载怪物/道具表，`validateConfig` 校验掉落引用的装备模板必须存在；导出黄金文件本批纳入 9 张表（后续接入 `map.json` 后为 10 张，见 9.3） |
 | 服务端世界与 AI | `gameplay_use_cases.{hpp,cpp}` + `game_server.cpp` | `seed_world` 配置驱动生成怪物；逻辑帧 `tick_monsters` 推进 AI、怪物攻击玩家扣 HP、死亡延迟重生；击杀经掉落表产出装备、结算经验/银两（可升级） |
 | 权威实体消息 | `entity.snapshot` / `combat.kill_reward` / `player.dead` | 新增 3 条 ServerToClient 消息及 schema；登录后与击杀后下发怪物/掉落实体快照，客户端由消息驱动绘制 |
 | 客户端渲染 | `world_state.{hpp,cpp}` + `renderer.cpp` | `WorldEntity` 区分怪物(kind=1)/掉落(kind=2)，程序化红色兽体与金色掉落光效；怪物血条按 hp/max_hp 绘制，权威实体与纯视觉装饰严格区分 |
@@ -278,10 +278,26 @@ M5 实测（`game-m5-chain-visual`，120 tick/s）：登录后视野内 8 只权
 推进移动 1 格，因此追击中的怪物位移速度约 10 格/秒，观感偏快。要修需要把 AI
 推进与快照节奏解耦（AI 每帧推进、观察者列表按窗口缓存），属于后续优化项。
 
+## 9.3 完整地图与服务端权威 A* 寻路
+
+在 M5 玩法闭环之上补齐「地图 → 服务端寻路 → 协议 → 客户端绘制 → 可视化验收」整条链。
+
+**地图模型**：`config/game/map.json` 定义 256×256 的权威地图，包含出生点 `(16,16)` 与一组有序矩形。地形编号 0=草地、1=道路、2=广场、3=水域、4=墙体、5=密林；矩形按声明顺序覆盖，后画的覆盖先画的，因此「河道上铺桥」只需在河矩形后再声明一段道路。水域/墙体/密林为阻挡地形。
+
+**服务端寻路**：`WorldMap` 把矩形展开成一维地形单元并同步到共享 `NavGrid`（带版本号）；`Pathfinder` 用 8 方向 A*（octile 启发、禁止斜穿阻挡角），节点表改为稀疏 `unordered_map`——此前 dense 数组每次寻路分配约 850KB，500 人请求会造成严重分配抖动。`move.request` 先做越界/阻挡校验，再试直线快路径（`hasClearLine`），最后才调用 A*；超预算时降级为直线并通过指标记录。为避免单帧被寻路拖垮，设每帧总预算 2048 节点、单次上限 600，降级日志按 1/100 采样而指标完整计数。
+
+**协议追加**：`map.snapshot`（登录后下发完整矩形表）与 `move.path`（entity_id/tick/xs/ys/degraded/status）均追加在 `MessageType` 枚举**末尾**，保持既有编号不变；黄金文件 `config/protocol/protocol_contract.txt` 与配置导出 `game_config.export.json`（表数 9→10）已同步重生成。
+
+**移动推进**：`MovementSystem` 新增 `set_path(waypoints)`，单帧步预算可跨多个短 waypoint，避免密集路径一顿一顿；修复了「用到达容差当帧预算下限」导致 120tick/s 下角色完全不动的问题。客户端 `WorldState` 接收 `move.path` 后本地预测沿 waypoint 逐个推进（不是直线插值），服务端 `move.update` 只做偏差纠正、不覆盖本地最终目标，避免每帧把目标拉回当前位置造成原地踏步。
+
+**可视化验收**：`game-map-path-visual` 用进程内 `GameServer` + 真实 TCP 客户端 + 帧驱动的本地预测 + SDL 离屏渲染，导出 8 张截图（`docs/screenshots/map_visual/`）与 `docs/screenshots/map_pathfinding.gif`。可见角色从出生点 `(16,16)` 出发，沿 31 个 waypoint 绕过砖墙缺口抵达墙后 `(40,16)`；点击墙体得到明确拒绝「目标不可达：越界或阻挡地形」。工具早期版本漏调 `WorldState::update()`，导致渲染坐标停在原地而权威坐标已到位——已修正为按墙钟时间 60Hz 分帧推进，与游戏主循环一致。
+
+**出生点回归修复**：出生点从 `(0,0)` 移到地图内部 `(16,16)` 后，怪物生成锚点仍硬编码在 `(1,1)` 附近，导致玩家视野内看不到怪物、施法超范围（`test_game_server_integration` 失败）。已改为有地图时以权威出生点为基准生成（保持「首只怪在出生点对角 1 格」的相对布局），无地图时回退原逻辑，兼容领域夹具。
+
 ## 10. 风险与开放问题
 
 1. **背包详情表达**：`item.inventory_snapshot` 只有 `item_ids`，没有 template_id/star/refine。需要约定 `item_ids` 是实例 ID，并由客户端查询本地配置缓存，或扩展数组字段；本批先按「实例 ID + 本地配置表」实现。
-2. **完整地图与寻路**：怪物 AI 当前在出生点附近巡逻/追击，尚未接入服务端权威 A* 与完整地图；战场地图与时间窗仍属后续内容。
+2. **完整地图与寻路**：已落地 256×256 权威地图与服务端 A*（见 9.3），玩家点地寻路不再直线穿墙；怪物 AI 仍按格点巡逻/追击，未改走 A* 路径（追击直线可穿薄墙，属已知限制）。战场地图与时间窗仍属后续内容。
 3. **国战战场未落地**：UC-08/UC-09 需要战场地图、时间窗与目标点实体，属于 M2 前置依赖。
 4. **私聊字段缺口**：见 7.1，本批不支持。
 5. **性能影响**：新广播消息会叠加到 500 人同屏链路，必须在 M4 重跑容量门禁，不凭直觉扩容。M5 已按此要求实测并修复（见 9.2 的轮转投递与 9.2.1 的快照节奏优化）。
