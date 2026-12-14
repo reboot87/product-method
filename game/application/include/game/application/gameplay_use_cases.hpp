@@ -41,6 +41,9 @@ struct GameplayTables {
     const game::domain::MonsterTable* monsters{nullptr};
     // 地图用于把怪物出生点约束到可通行地形（水域/墙体/密林不刷怪）。
     const game::domain::WorldMap* world_map{nullptr};
+    // 玩家与怪物共用同一权威寻路器（同一 NavGrid/缓存），保证「看得见的墙」
+    // 对两者是同一堵墙。为空时怪物退化为旧的格点贪心追击。
+    const game::domain::Pathfinder* pathfinder{nullptr};
 };
 
 // 服务端运行时中的怪物（配置驱动 + 确定性 AI）。
@@ -65,6 +68,9 @@ struct MonsterState {
     std::int32_t patrol_y{0};
     // 下次允许重选巡逻点的 tick（与领域 AI 的冷却对齐）。
     std::uint64_t patrol_pick_tick{0};
+    // A* 追击的路径记忆：跨 tick 存活，否则每次 AI 推进都重新规划，
+    // 绕墙路径无法延续。领域层不持有该状态，由应用层显式传入/回写。
+    game::domain::MonsterPathMemory path_memory;
     // 击杀奖励（来自配置）。
     int experience_reward{0};
     int silver_reward{0};

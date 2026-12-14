@@ -278,6 +278,17 @@ endif()
 apply_project_warnings(game-map-path-visual)
 apply_sanitizers(game-map-path-visual)
 
+# ============ 怪物 A* 绕墙追击可视化验收：真实怪物 AI + 真实渲染器导出画面 ============
+add_executable(game-monster-astar-visual tools/monster_astar_visual.cpp)
+target_link_libraries(game-monster-astar-visual PRIVATE game_client game_apps game_server
+                      game_infrastructure game_domain game_protocol framework
+                      fw_sdl2 fw_sdl2_ttf fw_sdl2_mixer)
+if(WIN32)
+    target_compile_definitions(game-monster-astar-visual PRIVATE _WIN32_WINNT=0x0A00)
+endif()
+apply_project_warnings(game-monster-astar-visual)
+apply_sanitizers(game-monster-astar-visual)
+
 # ============ app_lib：示例业务（Task），依赖 framework ============
 add_library(app_lib STATIC
     src/domain/domain_service.cpp

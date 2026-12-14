@@ -365,6 +365,9 @@ void GameServer::install_gameplay() {
     tables.war_objectives = &game_config_.warObjectives;
     tables.monsters = &game_config_.monsters;
     tables.world_map = &world_map_;
+    // 玩家与怪物共用同一权威寻路器：同一份 NavGrid 阻挡位图与路径缓存，
+    // 保证客户端画出来的墙与怪物绕行时依据的墙是同一堵。
+    tables.pathfinder = pathfinder_.get();
     gameplay_ = std::make_unique<game::application::GameplayUseCases>(tables, *gameplay_rng_);
     gameplay_->seed_world();
     // 国战计时起点：服务端世界初始化时刻，供 war.result 的 duration_ms 使用。

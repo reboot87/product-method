@@ -163,22 +163,28 @@ void GameplayUseCases::seed_world() {
                                                 ? tables_.world_map->spawn().y : 0;
                 monster.x = base_x + offset;
                 monster.y = base_y + offset;
-                // 出生点必须落在可通行地形：沿对角线搜索最近的空地。
-                // 怪物 AI 是格点移动，刷在水里会永远卡住。
-                if (tables_.world_map != nullptr) {
-                    for (int radius = 0; radius < 32 && tables_.world_map->is_blocked(
-                             monster.x, monster.y); ++radius) {
-                        const int candidate = offset + radius + 1;
-                        if (tables_.world_map->in_bounds(base_x + candidate, base_y + candidate) &&
-                            !tables_.world_map->is_blocked(base_x + candidate, base_y + candidate)) {
-                            monster.x = base_x + candidate;
-                            monster.y = base_y + candidate;
-                        } else if (tables_.world_map->in_bounds(base_x + offset - radius - 1,
-                                                                base_y + offset) &&
-                                   !tables_.world_map->is_blocked(base_x + offset - radius - 1,
-                                                                  base_y + offset)) {
-                            monster.x = base_x + offset - radius - 1;
-                            monster.y = base_y + offset;
+                // 出生点必须落在可通行地形：按曼哈顿半径螺旋搜索最近空地。
+                // 旧实现只沿对角线找，出生点被墙挡在对角方向时会一直找不到；
+                // 螺旋遍历覆盖整圈，保证刷在水/墙/密林里的怪能落到最近陆地。
+                if (tables_.world_map != nullptr &&
+                    tables_.world_map->is_blocked(monster.x, monster.y)) {
+                    const std::int32_t origin_x = monster.x;
+                    const std::int32_t origin_y = monster.y;
+                    bool found = false;
+                    for (int radius = 1; radius <= 32 && !found; ++radius) {
+                        for (int dy = -radius; dy <= radius && !found; ++dy) {
+                            for (int dx = -radius; dx <= radius && !found; ++dx) {
+                                // 只取曼哈顿环上的点，避免重复扫内圈。
+                                if (std::abs(dx) + std::abs(dy) != radius) continue;
+                                const std::int32_t cx = origin_x + dx;
+                                const std::int32_t cy = origin_y + dy;
+                                if (tables_.world_map->in_bounds(cx, cy) &&
+                                    !tables_.world_map->is_blocked(cx, cy)) {
+                                    monster.x = cx;
+                                    monster.y = cy;
+                                    found = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -626,6 +632,8 @@ UseCaseOutcome GameplayUseCases::tick_monsters(
                 monster.ai_state = game::domain::MonsterAiState::Idle;
                 monster.target_player = 0;
                 monster.respawn_tick = 0;
+                // 重生回到出生点：旧路径可能通向上次击杀者的位置，必须作废。
+                monster.path_memory = game::domain::MonsterPathMemory{};
                 any_moved = true;
             }
             continue;
@@ -652,8 +660,12 @@ UseCaseOutcome GameplayUseCases::tick_monsters(
         instance.patrol_y = monster.patrol_y;
         instance.patrol_pick_tick = monster.patrol_pick_tick;
 
+        // 路径记忆跨 tick 存活：拷入临时实例，推进后回写。若直接传空记忆，
+        // 每次 AI 推进都会重新规划，既浪费预算又无法延续绕墙路径。
+        game::domain::MonsterPathMemory path_memory = monster.path_memory;
         const auto action = game::domain::advance_monster_ai(
-            instance, *templ, players, tick, rng_);
+            instance, *templ, players, tick, rng_,
+            tables_.pathfinder, &path_memory);
 
         // 领域状态回写。
         monster.x = instance.x;
@@ -664,6 +676,7 @@ UseCaseOutcome GameplayUseCases::tick_monsters(
         monster.patrol_x = instance.patrol_x;
         monster.patrol_y = instance.patrol_y;
         monster.patrol_pick_tick = instance.patrol_pick_tick;
+        monster.path_memory = std::move(path_memory);
         if (action.moved) any_moved = true;
         if (action.attacked_player != 0) {
             attacks.push_back(MonsterAttack{action.attacked_player, action.attack_damage,

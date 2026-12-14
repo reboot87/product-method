@@ -719,6 +719,13 @@ MonsterInstance buildWolfInstance() {
     return m;
 }
 
+// 竖墙 x=12, y=8..12：把 (10,10) 与 (14,10) 之间的直线截断，但上下可绕。
+std::shared_ptr<NavGrid> wall_grid() {
+    auto grid = std::make_shared<NavGrid>(24, 24);
+    for (int y = 8; y <= 12; ++y) grid->setBlocked(12, y, true);
+    return grid;
+}
+
 } // namespace
 
 // 巡逻点重选必须受冷却约束，不能每次 AI 推进都重选。
@@ -804,6 +811,235 @@ TEST(monster_ai_dead_stays_dead) {
     ASSERT_TRUE(monster.state == MonsterAiState::Dead);
     ASSERT_EQ(action.attacked_player, 0U);
     ASSERT_TRUE(!action.moved);
+}
+
+// 权威 A* 追击：墙后目标不可直线到达，怪物必须沿路径绕行，绝不进入阻挡格。
+TEST(monster_ai_astar_chase_routes_around_wall) {
+    auto templ = buildWolfTemplate();
+    templ.aggro_radius = 12;  // 绕行途中曼哈顿距离会变大，避免脱战干扰断言
+    auto monster = buildWolfInstance();
+    auto grid = wall_grid();
+    Pathfinder pathfinder(grid);
+    MonsterPathMemory memory;
+    DeterministicRng rng(7);
+    const std::vector<PlayerObservation> players = {{42, 14, 10, 1}};
+
+    bool replanned = false;
+    bool detoured = false;
+    for (std::uint64_t tick = 1; tick <= 40; ++tick) {
+        const auto action = advance_monster_ai(monster, templ, players, tick, rng,
+                                               &pathfinder, &memory);
+        // 核心不变量：A* 追击的每一步都落在可通行格（禁止斜穿墙角、禁止穿墙）。
+        ASSERT_TRUE(!grid->isBlocked(monster.x, monster.y));
+        if (action.path_replanned) replanned = true;
+        if (monster.y != 10) detoured = true;
+        if (monster.state == MonsterAiState::Attack) break;
+    }
+    ASSERT_TRUE(replanned);
+    ASSERT_TRUE(detoured);  // 确实绕了路，而不是直线穿过去
+    ASSERT_TRUE(monster.state == MonsterAiState::Attack);
+    ASSERT_TRUE(monster_manhattan(monster.x, monster.y, 14, 10) <= 1);
+}
+
+// 对照：不提供寻路器时退化为旧格点贪心，会直接穿过竖墙——反衬 A* 修复的必要性。
+TEST(monster_ai_legacy_chase_crosses_wall_without_astar) {
+    auto templ = buildWolfTemplate();
+    templ.aggro_radius = 12;
+    auto monster = buildWolfInstance();
+    auto grid = wall_grid();
+    DeterministicRng rng(7);
+    const std::vector<PlayerObservation> players = {{42, 14, 10, 1}};
+
+    bool entered_wall = false;
+    for (std::uint64_t tick = 1; tick <= 8; ++tick) {
+        advance_monster_ai(monster, templ, players, tick, rng);
+        if (grid->isBlocked(monster.x, monster.y)) entered_wall = true;
+    }
+    ASSERT_TRUE(entered_wall);
+}
+
+// 地图阻挡变化后旧路径立即失效：下一次推进必须重新规划。
+TEST(monster_ai_astar_replans_on_grid_version_change) {
+    auto templ = buildWolfTemplate();
+    templ.aggro_radius = 12;
+    auto monster = buildWolfInstance();
+    auto grid = wall_grid();
+    Pathfinder pathfinder(grid);
+    MonsterPathMemory memory;
+    DeterministicRng rng(7);
+    const std::vector<PlayerObservation> players = {{42, 14, 10, 1}};
+
+    const auto first = advance_monster_ai(monster, templ, players, 1, rng,
+                                          &pathfinder, &memory);
+    ASSERT_TRUE(first.path_replanned);
+    ASSERT_TRUE(memory.planned);
+
+    grid->setBlocked(13, 10, true);
+    grid->bumpVersion();
+    const auto second = advance_monster_ai(monster, templ, players, 2, rng,
+                                           &pathfinder, &memory);
+    ASSERT_TRUE(second.path_replanned);
+    ASSERT_EQ(memory.grid_version, grid->version());
+}
+
+// 切换锁定目标时旧路径作废（旧路径通往上一名玩家，继续走会绕远）。
+TEST(monster_ai_astar_clears_path_on_target_switch) {
+    auto templ = buildWolfTemplate();
+    templ.aggro_radius = 12;
+    auto monster = buildWolfInstance();
+    auto grid = wall_grid();
+    Pathfinder pathfinder(grid);
+    MonsterPathMemory memory;
+    DeterministicRng rng(7);
+
+    const std::vector<PlayerObservation> far = {{42, 14, 10, 1}};
+    advance_monster_ai(monster, templ, far, 1, rng, &pathfinder, &memory);
+    ASSERT_TRUE(memory.planned);
+
+    // 新目标就在邻格，锁定切换后应清空旧路径并进入攻击状态。
+    const std::vector<PlayerObservation> near = {{43, 11, 10, 1}};
+    const auto action = advance_monster_ai(monster, templ, near, 2, rng,
+                                           &pathfinder, &memory);
+    ASSERT_EQ(action.attacked_player, 43U);
+    ASSERT_TRUE(!memory.planned);
+}
+
+// 目标脱离视野（脱战）时清空路径记忆，避免下个目标复用过期路径。
+TEST(monster_ai_astar_clears_path_when_target_lost) {
+    auto templ = buildWolfTemplate();
+    templ.aggro_radius = 12;
+    auto monster = buildWolfInstance();
+    auto grid = wall_grid();
+    Pathfinder pathfinder(grid);
+    MonsterPathMemory memory;
+    DeterministicRng rng(7);
+
+    const std::vector<PlayerObservation> visible = {{42, 14, 10, 1}};
+    advance_monster_ai(monster, templ, visible, 1, rng, &pathfinder, &memory);
+    ASSERT_TRUE(memory.planned);
+
+    const std::vector<PlayerObservation> none;
+    advance_monster_ai(monster, templ, none, 2, rng, &pathfinder, &memory);
+    ASSERT_TRUE(!memory.planned);
+    ASSERT_TRUE(monster.state == MonsterAiState::Idle ||
+                monster.state == MonsterAiState::Patrol);
+}
+
+// 用与 config/game/map.json 相同的两段墙布局（x=34..36，y=8..23 与 36..65）
+// 验证权威坐标全程不穿墙：这是「追击绕墙」区别于渲染插值的核心不变量。
+TEST(monster_ai_astar_respects_real_map_walls) {
+    auto grid = std::make_shared<NavGrid>(256, 256);
+    for (int x = 34; x <= 36; ++x) {
+        for (int y = 8; y <= 23; ++y) grid->setBlocked(x, y, true);
+        for (int y = 36; y <= 65; ++y) grid->setBlocked(x, y, true);
+    }
+    Pathfinder pathfinder(grid);
+    auto templ = buildWolfTemplate();
+    templ.aggro_radius = 40;  // 全程锁定，聚焦路径正确性而非脱战节奏
+    auto monster = buildWolfInstance();
+    monster.x = 17;
+    monster.y = 17;
+    monster.home_x = 17;
+    monster.home_y = 17;
+    MonsterPathMemory memory;
+    DeterministicRng rng(7);
+    const std::vector<PlayerObservation> players = {{42, 40, 16, 1}};
+
+    for (std::uint64_t tick = 1; tick <= 80; ++tick) {
+        advance_monster_ai(monster, templ, players, tick, rng, &pathfinder, &memory);
+        ASSERT_TRUE(!grid->isBlocked(monster.x, monster.y));
+        if (monster.state == MonsterAiState::Attack) break;
+    }
+    ASSERT_TRUE(monster.state == MonsterAiState::Attack);
+    ASSERT_TRUE(monster_manhattan(monster.x, monster.y, 40, 16) <= 1);
+}
+
+// 权威 A* 巡逻：墙后的巡逻点必须沿路径绕行，绝不直线穿墙。
+// 与追击测试同构，但驱动的是 Idle/Patrol 分支（players 为空）。
+TEST(monster_ai_astar_patrol_routes_around_wall) {
+    auto templ = buildWolfTemplate();
+    templ.patrol_radius = 10;  // 放大活动半径，避免绕行途中被判「脱战回家」
+    auto monster = buildWolfInstance();  // home=(10,10), pos=(10,10)
+    auto grid = wall_grid();             // 竖墙 x=12, y=8..12
+    Pathfinder pathfinder(grid);
+    MonsterPathMemory memory;
+    DeterministicRng rng(7);
+    const std::vector<PlayerObservation> none;
+
+    // 固定巡逻点到墙后 (14,10)：怪物尚未到达，不会触发重选。
+    monster.patrol_x = 14;
+    monster.patrol_y = 10;
+    monster.patrol_pick_tick = 1000;  // 双保险：禁止到达后重选干扰
+
+    bool replanned = false;
+    bool detoured = false;
+    bool arrived = false;
+    for (std::uint64_t tick = 1; tick <= 40; ++tick) {
+        const auto action = advance_monster_ai(monster, templ, none, tick, rng,
+                                               &pathfinder, &memory);
+        // 核心不变量：巡逻每一步都落在可通行格（禁止穿墙/斜穿墙角）。
+        ASSERT_TRUE(!grid->isBlocked(monster.x, monster.y));
+        if (action.path_replanned) replanned = true;
+        if (monster.y != 10) detoured = true;
+        if (monster.x == 14 && monster.y == 10) {
+            arrived = true;
+            break;
+        }
+    }
+    ASSERT_TRUE(replanned);
+    ASSERT_TRUE(detoured);  // 确实绕了墙缺口，而不是直线穿过
+    ASSERT_TRUE(arrived);   // 最终抵达墙后的巡逻点
+}
+
+// 巡逻选点不得落在阻挡格：选到墙里会让 A* 判 InvalidTarget，怪物原地抖动。
+TEST(monster_ai_astar_patrol_skips_blocked_goal) {
+    auto templ = buildWolfTemplate();
+    templ.patrol_radius = 4;  // 候选范围覆盖竖墙 x=12,y=8..12
+    auto grid = wall_grid();
+    Pathfinder pathfinder(grid);
+
+    // 多种子重复：无论随机流落在哪，选中的巡逻点必须可通行。
+    for (std::uint64_t seed = 1; seed <= 24; ++seed) {
+        auto monster = buildWolfInstance();
+        MonsterPathMemory memory;
+        DeterministicRng rng(seed);
+        const std::vector<PlayerObservation> none;
+        advance_monster_ai(monster, templ, none, 1, rng, &pathfinder, &memory);
+        ASSERT_TRUE(grid->inBounds(monster.patrol_x, monster.patrol_y));
+        ASSERT_TRUE(!grid->isBlocked(monster.patrol_x, monster.patrol_y));
+    }
+}
+
+// 脱战回家也走 A*：从墙右侧远点回家，途中不穿墙并抵达出生点。
+TEST(monster_ai_astar_return_home_routes_around_wall) {
+    auto templ = buildWolfTemplate();
+    templ.patrol_radius = 2;
+    auto monster = buildWolfInstance();
+    monster.x = 16;
+    monster.y = 10;               // 墙右侧
+    monster.home_x = 10;
+    monster.home_y = 10;          // 墙左侧（出生点）
+    monster.patrol_x = 10;
+    monster.patrol_y = 10;
+    auto grid = wall_grid();
+    Pathfinder pathfinder(grid);
+    MonsterPathMemory memory;
+    DeterministicRng rng(7);
+    const std::vector<PlayerObservation> none;
+
+    bool detoured = false;
+    bool home_reached = false;
+    for (std::uint64_t tick = 1; tick <= 40; ++tick) {
+        advance_monster_ai(monster, templ, none, tick, rng, &pathfinder, &memory);
+        ASSERT_TRUE(!grid->isBlocked(monster.x, monster.y));
+        if (monster.y != 10) detoured = true;
+        if (monster.x == 10 && monster.y == 10) {
+            home_reached = true;
+            break;
+        }
+    }
+    ASSERT_TRUE(detoured);
+    ASSERT_TRUE(home_reached);
 }
 
 TEST(monster_drops_are_deterministic_for_same_seed) {

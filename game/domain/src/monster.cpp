@@ -60,13 +60,101 @@ bool step_toward(MonsterInstance& instance, std::int32_t tx, std::int32_t ty) {
     return true;
 }
 
+// 是否需要重新规划 A* 路径。重规划有成本，必须同时满足「确实需要」与
+// 「冷却到期」：无路径/路径走完、地图版本变化（旧路径可能已穿墙）、
+// 目标格漂移超过阈值。
+//
+// 追击与巡逻共用此判定：目标统一抽象为 (goal_x, goal_y)，
+// 玩家追击传玩家格，巡逻传巡逻点/出生点格。
+bool needs_repath(std::int32_t goal_x, std::int32_t goal_y,
+                  const Pathfinder& pathfinder,
+                  const MonsterPathMemory& memory,
+                  std::uint64_t tick) {
+    if (!memory.planned || memory.waypoints.empty()) return true;
+    if (memory.cursor >= memory.waypoints.size()) return true;
+    if (memory.grid_version != pathfinder.grid().version()) return true;
+    const int drift = monster_manhattan(memory.goal_x, memory.goal_y,
+                                        goal_x, goal_y);
+    return drift >= kMonsterRepathDriftCells && tick >= memory.replan_tick;
+}
+
+// 沿 A* 路径走一步。路径由寻路器保证不穿墙（含禁止斜穿阻挡角）。
+bool step_along_path(MonsterInstance& instance, MonsterPathMemory& memory) {
+    // 跳过已站上的 waypoint：A* 路径第 0 点是规划时的起点。
+    while (memory.cursor < memory.waypoints.size()) {
+        const GridPos& wp = memory.waypoints[memory.cursor];
+        if (wp.x != instance.x || wp.y != instance.y) break;
+        ++memory.cursor;
+    }
+    if (memory.cursor >= memory.waypoints.size()) {
+        memory.planned = false;
+        return false;
+    }
+    const GridPos next = memory.waypoints[memory.cursor];
+    instance.x = next.x;
+    instance.y = next.y;
+    ++memory.cursor;
+    if (memory.cursor >= memory.waypoints.size()) memory.planned = false;
+    return true;
+}
+
+void clear_path(MonsterPathMemory& memory) {
+    memory.waypoints.clear();
+    memory.cursor = 0;
+    memory.planned = false;
+    memory.degraded = false;
+}
+
+// 沿权威 A* 走向目标格，必要时重规划。追击与巡逻共用同一实现，
+// 保证两类移动都不穿墙。
+//
+// 不可达/预算耗尽时本 tick 停下等重规划，绝不退化成直线 step_toward——
+// 那正是「穿墙」缺陷的根因。返回本步是否真的移动。
+bool follow_astar(MonsterInstance& instance,
+                  std::int32_t goal_x, std::int32_t goal_y,
+                  const Pathfinder& pathfinder,
+                  MonsterPathMemory& memory,
+                  std::uint64_t tick,
+                  MonsterAction& action) {
+    if (needs_repath(goal_x, goal_y, pathfinder, memory, tick)) {
+        const GridPos start{instance.x, instance.y};
+        const GridPos goal{goal_x, goal_y};
+        const PathResult result = pathfinder.findPath(start, goal);
+        action.path_replanned = true;
+        action.path_degraded = result.degraded;
+        memory.grid_version = pathfinder.grid().version();
+        memory.goal_x = goal_x;
+        memory.goal_y = goal_y;
+        memory.replan_tick = tick + kMonsterRepathCooldownTicks;
+        if (result.ok() && result.path.size() >= 2) {
+            memory.waypoints = result.path;
+            memory.cursor = 0;
+            memory.planned = true;
+        } else {
+            // 目标落在墙里/越界/预算不足：不直线补步，原地等待下次重规划。
+            clear_path(memory);
+        }
+    }
+    if (memory.planned) return step_along_path(instance, memory);
+    return false;
+}
+
+// 巡逻点是否可作为寻路终点：越界或阻挡地形都不可选。
+// 选到墙里的巡逻点会让 A* 判为 InvalidTarget，怪物将原地抖动。
+bool valid_patrol_goal(const Pathfinder& pathfinder,
+                       std::int32_t x, std::int32_t y) {
+    return pathfinder.grid().inBounds(x, y) && !pathfinder.grid().isBlocked(x, y);
+}
+
 } // namespace
 
 MonsterAction advance_monster_ai(MonsterInstance& instance,
                                  const MonsterTemplate& templ,
                                  const std::vector<PlayerObservation>& players,
                                  std::uint64_t tick,
-                                 Rng& rng) {
+                                 Rng& rng,
+                                 const Pathfinder* pathfinder,
+                                 MonsterPathMemory* path_memory) {
     MonsterAction action;
     if (instance.state == MonsterAiState::Dead || instance.hp <= 0) {
         if (instance.state != MonsterAiState::Dead) {
@@ -77,16 +165,22 @@ MonsterAction advance_monster_ai(MonsterInstance& instance,
     }
 
     const auto previous = instance.state;
+    const std::uint64_t previous_target = instance.target_player;
     const auto* target = nearest_player(players, instance.x, instance.y,
                                         std::max(templ.aggro_radius, 1));
 
-    // 目标丢失：回到 Idle，清理锁定。
+    // 目标丢失：回到 Idle，清理锁定与旧路径。
     if (target == nullptr) {
         instance.target_player = 0;
+        if (path_memory != nullptr) clear_path(*path_memory);
         if (instance.state == MonsterAiState::Chase || instance.state == MonsterAiState::Attack) {
             instance.state = MonsterAiState::Idle;
         }
     } else {
+        // 换了锁定目标：旧路径通向上一名玩家，必须作废后重新规划。
+        if (previous_target != target->player_id && path_memory != nullptr) {
+            clear_path(*path_memory);
+        }
         instance.target_player = target->player_id;
         const int distance = monster_manhattan(instance.x, instance.y,
                                                target->x, target->y);
@@ -116,14 +210,22 @@ MonsterAction advance_monster_ai(MonsterInstance& instance,
     case MonsterAiState::Chase: {
         if (target != nullptr) {
             const int steps = std::max(1, templ.move_tiles_per_tick);
+            // 只有同时提供寻路器与路径记忆才走权威 A*；否则保持旧的格点贪心，
+            // 兼容无地图的领域测试，也作为寻路不可用时的兜底。
+            const bool use_astar = (pathfinder != nullptr && path_memory != nullptr);
             for (int i = 0; i < steps; ++i) {
                 if (monster_manhattan(instance.x, instance.y, target->x, target->y) <=
                     std::max(templ.attack_range, 1)) {
                     break;
                 }
-                if (step_toward(instance, target->x, target->y)) {
-                    action.moved = true;
+                bool moved = false;
+                if (use_astar) {
+                    moved = follow_astar(instance, target->x, target->y,
+                                         *pathfinder, *path_memory, tick, action);
+                } else {
+                    moved = step_toward(instance, target->x, target->y);
                 }
+                if (moved) action.moved = true;
             }
         }
         break;
@@ -139,22 +241,58 @@ MonsterAction advance_monster_ai(MonsterInstance& instance,
                                instance.y == instance.patrol_y;
         if (at_patrol && tick >= instance.patrol_pick_tick) {
             const int radius = std::max(0, templ.patrol_radius);
-            instance.patrol_x = instance.home_x + rng.range_inclusive(-radius, radius);
-            instance.patrol_y = instance.home_y + rng.range_inclusive(-radius, radius);
+            std::int32_t next_x = instance.home_x;
+            std::int32_t next_y = instance.home_y;
+            if (pathfinder != nullptr) {
+                // 有权威地图：候选点必须可通行。选到墙/水里的巡逻点会让
+                // A* 判为 InvalidTarget，怪物原地抖动且永远到不了。
+                // 多次尝试后仍无可通行的点，就回退到出生点（刷怪时已保证可通行）。
+                for (int attempt = 0; attempt < 8; ++attempt) {
+                    const std::int32_t cx =
+                        instance.home_x + rng.range_inclusive(-radius, radius);
+                    const std::int32_t cy =
+                        instance.home_y + rng.range_inclusive(-radius, radius);
+                    if (valid_patrol_goal(*pathfinder, cx, cy)) {
+                        next_x = cx;
+                        next_y = cy;
+                        break;
+                    }
+                }
+            } else {
+                // 无地图（领域夹具）：保持旧的随机选点语义。
+                next_x = instance.home_x + rng.range_inclusive(-radius, radius);
+                next_y = instance.home_y + rng.range_inclusive(-radius, radius);
+            }
+            // 目标变了：旧路径指向上一个巡逻点，必须作废后重新规划。
+            if (next_x != instance.patrol_x || next_y != instance.patrol_y) {
+                if (path_memory != nullptr) clear_path(*path_memory);
+            }
+            instance.patrol_x = next_x;
+            instance.patrol_y = next_y;
             instance.state = MonsterAiState::Patrol;
             instance.patrol_pick_tick =
                 tick + static_cast<std::uint64_t>(kPatrolRepickIntervalTicks);
         }
-        if (instance.state == MonsterAiState::Patrol) {
-            if (step_toward(instance, instance.patrol_x, instance.patrol_y)) {
-                action.moved = true;
+
+        // 单一目标：脱战回家优先于普通巡逻。旧实现在同一 tick 里先走
+        // 巡逻再走回家（两步 + 两次 action.moved），既超步又让两条路径
+        // 互相踩踏；合并为一个目标后，A* 路径全程一致。
+        const bool returning_home =
+            monster_manhattan(instance.x, instance.y, instance.home_x, instance.home_y) >
+            std::max(templ.patrol_radius, 1) + 2;
+        const std::int32_t goal_x = returning_home ? instance.home_x : instance.patrol_x;
+        const std::int32_t goal_y = returning_home ? instance.home_y : instance.patrol_y;
+
+        if (goal_x != instance.x || goal_y != instance.y) {
+            bool moved = false;
+            if (pathfinder != nullptr && path_memory != nullptr) {
+                // 巡逻也走权威 A*：墙后的巡逻点沿路径绕行，不沿直线穿墙。
+                moved = follow_astar(instance, goal_x, goal_y,
+                                     *pathfinder, *path_memory, tick, action);
+            } else {
+                moved = step_toward(instance, goal_x, goal_y);
             }
-        }
-        // 脱战回归：离出生点过远时优先回家。
-        if (monster_manhattan(instance.x, instance.y, instance.home_x, instance.home_y) >
-            std::max(templ.patrol_radius, 1) + 2) {
-            step_toward(instance, instance.home_x, instance.home_y);
-            action.moved = true;
+            if (moved) action.moved = true;
         }
         break;
     }
