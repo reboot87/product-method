@@ -567,15 +567,15 @@ MessageSchema makeMapSnapshot() {
     schema.fields = {
         makeNumber("map_id", FieldType::Uint64, true, 0, kMaxEntityId),
         makeString("name", true, kMaxPlayerNameLength),
-        makeNumber("columns", FieldType::Int64, true, 1, 4096),
-        makeNumber("rows", FieldType::Int64, true, 1, 4096),
+        makeNumber("columns", FieldType::Int64, true, 1, kMaxMapDimension),
+        makeNumber("rows", FieldType::Int64, true, 1, kMaxMapDimension),
         makeNumber("spawn_x", FieldType::Int64, true, kMinWorldCoordinate, kMaxWorldCoordinate),
         makeNumber("spawn_y", FieldType::Int64, true, kMinWorldCoordinate, kMaxWorldCoordinate),
-        makeInt64Array("rect_kinds", true, 0, static_cast<std::int64_t>(255), kMaxArrayCount),
-        makeInt64Array("rect_xs", true, 0, 4096, kMaxArrayCount),
-        makeInt64Array("rect_ys", true, 0, 4096, kMaxArrayCount),
-        makeInt64Array("rect_ws", true, 1, 4096, kMaxArrayCount),
-        makeInt64Array("rect_hs", true, 1, 4096, kMaxArrayCount),
+        makeInt64Array("rect_kinds", true, 0, kMaxTerrainKindValue, kMaxArrayCount),
+        makeInt64Array("rect_xs", true, 0, kMaxMapDimension, kMaxArrayCount),
+        makeInt64Array("rect_ys", true, 0, kMaxMapDimension, kMaxArrayCount),
+        makeInt64Array("rect_ws", true, 1, kMaxMapDimension, kMaxArrayCount),
+        makeInt64Array("rect_hs", true, 1, kMaxMapDimension, kMaxArrayCount),
     };
     return schema;
 }

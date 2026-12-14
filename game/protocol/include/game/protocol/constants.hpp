@@ -70,6 +70,12 @@ inline constexpr std::int64_t kMaxTimestampMs = 4102444800000LL;  // 2100-01-01
 inline constexpr std::int64_t kMinTickRate = 1;
 inline constexpr std::int64_t kMaxTickRate = 240;
 
+// ---- 世界地图结构上限（map.snapshot）----
+// 与 config/game/map.json 的 256×256 地图留出数量级余量，防止畸形快照
+// 触发超大数组分配；不是可热更的平衡数值。
+inline constexpr std::int64_t kMaxMapDimension = 4096;
+inline constexpr std::int64_t kMaxTerrainKindValue = 255;
+
 // ---- 数组字段元素数量上限 ----
 inline constexpr std::size_t kMaxArrayCount = 512;
 

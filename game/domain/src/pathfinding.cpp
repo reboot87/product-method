@@ -146,7 +146,9 @@ PathResult Pathfinder::findPath(const GridPos& start, const GridPos& goal) const
         bool closed{false};
     };
     std::unordered_map<std::size_t, Node> nodes;
-    nodes.reserve(static_cast<std::size_t>(rules_.maxExpandedNodes) * 8 + 16);
+    nodes.reserve(static_cast<std::size_t>(rules_.maxExpandedNodes) *
+                      kPathNodeReserveMultiplier +
+                  kPathNodeReserveSlack);
 
     const auto indexOf = [width](int x, int y) {
         return static_cast<std::size_t>(x + y * width);

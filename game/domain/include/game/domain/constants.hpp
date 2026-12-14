@@ -47,6 +47,11 @@ inline constexpr int kStepCostDiagonal = 1414;
 // octile 启发函数系数：斜向额外代价 414（(sqrt2 - 1) 的千分比近似）。
 inline constexpr int kHeuristicDiagonalFactor = 414;
 
+// A* 搜索预算与稀疏节点表预留（算法常量，不是平衡数值）。
+inline constexpr int kDefaultPathNodeBudget = 4000;
+inline constexpr std::size_t kPathNodeReserveMultiplier = 8;
+inline constexpr std::size_t kPathNodeReserveSlack = 16;
+
 // 缓存哈希乘数（标准字符串哈希惯例）。
 inline constexpr std::size_t kHashMultiplier = 31;
 
@@ -89,5 +94,11 @@ inline constexpr int kLogicalTicksPerSecond = 60;
 // 与 AI 推进频率解耦：AI 状态机本身每 6 帧推进一次，若重选也按这个节奏走，
 // 怪物会永远走不到巡逻点而原地抖动，并把「实体有变化」永远置真。
 inline constexpr std::uint64_t kPatrolRepickIntervalTicks = 60;
+
+// 怪物追击重规划：目标漂移阈值（曼哈顿格）与重规划冷却（逻辑 tick）。
+// AI 每 6 帧推进一次，12 帧冷却保证最小重规划间隔，避免同帧多只怪物
+// 同时把单帧寻路预算吃满。
+inline constexpr int kMonsterRepathDriftCells = 2;
+inline constexpr std::uint64_t kMonsterRepathCooldownTicks = 12;
 
 } // namespace game::domain

@@ -27,6 +27,8 @@ inline constexpr int kMaximumChatTextLength = 256;
 
 // 怪物出生点布局算法常量（结构性，不是平衡数值）：按模板 ID 取模错开出生格。
 inline constexpr std::int32_t kMonsterSpawnStride = 10;
+// 出生点落在阻挡格时，螺旋搜索最近可通行格的最大曼哈顿半径。
+inline constexpr int kMonsterSpawnSearchRadius = 32;
 
 // 怪物死亡后重生的 tick 数（60 tick/s 下约 5 秒）。
 inline constexpr std::uint64_t kMonsterRespawnTicks = 300;

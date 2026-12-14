@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "game/domain/constants.hpp"
 #include "game/domain/pathfinding.hpp"
 #include "game/domain/rng.hpp"
 #include "game/domain/value_types.hpp"
@@ -98,12 +99,8 @@ struct MonsterInstance {
     std::uint64_t patrol_pick_tick{0};
 };
 
-// 怪物追击的目标漂移阈值：目标格移动达到该曼哈顿距离才允许重规划，
-// 避免玩家每走一格就触发一次 A*。
-inline constexpr int kMonsterRepathDriftCells = 2;
-// 重规划冷却（逻辑 tick）。AI 每 kEntitySnapshotIntervalTicks 推进一次，
-// 该值保证最小重规划间隔，防止同帧多只怪物同时把 tick 预算吃满。
-inline constexpr std::uint64_t kMonsterRepathCooldownTicks = 12;
+// 怪物追击的目标漂移阈值与重规划冷却定义在 constants.hpp：
+// 避免玩家每走一格就触发一次 A*，也防止同帧多只怪物吃满单帧 tick 预算。
 
 // A* 追击的路径记忆。
 //

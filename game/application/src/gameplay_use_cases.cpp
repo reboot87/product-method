@@ -171,7 +171,8 @@ void GameplayUseCases::seed_world() {
                     const std::int32_t origin_x = monster.x;
                     const std::int32_t origin_y = monster.y;
                     bool found = false;
-                    for (int radius = 1; radius <= 32 && !found; ++radius) {
+                    for (int radius = 1;
+                         radius <= kMonsterSpawnSearchRadius && !found; ++radius) {
                         for (int dy = -radius; dy <= radius && !found; ++dy) {
                             for (int dx = -radius; dx <= radius && !found; ++dx) {
                                 // 只取曼哈顿环上的点，避免重复扫内圈。

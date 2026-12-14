@@ -213,12 +213,44 @@ CI 为干净环境，不受注入影响。**判定原则：任何失败都要用
 穿墙。接入怪物 A* 后重跑 `capacity_500_players` 通过（15.47s），tick P99 保持在
 16.6ms 预算内。
 
-**沙箱环境抖动记录**：后续一轮在 WorkBuddy 沙箱内复跑同一门禁，`tick_p99_ms`
-出现 25ms（阈值 16.6ms）、`broadcast_p99_ms` 同为 25ms，但 P50 仍为 1ms、
-`failed_frames=0`。用 A/B 对照定位：把怪物 `pathfinder` 注入置空（完全禁用怪物 A*）
-后仍为 25ms；再把工作区 stash 回基线提交 `b11e305`（无任何怪物 A*）后同样 25ms。
-因此该抖动与怪物寻路无关，属沙箱注入 `tsbx.dll` hook Winsock 造成的调度/IO 偶发
-抬升。按项目排查纪律（偶发崩溃先抓栈、再对照基线）如实记录，不因单次失败改预算。
+**沙箱环境抖动记录与可复现判定**：后续在 WorkBuddy 沙箱内复跑同一门禁，
+`tick_p99_ms` 出现 25ms（阈值 16.6ms）、`broadcast_p99_ms` 同为 25ms，
+但 P50 仍为 1ms、`failed_frames=0`，60 秒长跑同样稳定 25ms。
+
+最初用「stash 回基线跑一次」定性为环境抖动，这个证据**不够硬**：基线那次
+恰好没抖、当前这次恰好抖了，也会得到同样结果。因此补了两项硬证据：
+
+1. **注入事实核实**：`tsbx.dll` 确实被注入容量探针进程（运行时模块列表含
+   `tsbx.dll`，进程共 15 个模块），且注入同时存在于 editor_sdk / node /
+   powershell。注入是事实，但注入本身不等于 25ms 的成因。
+2. **交错 A/B 对照**（`tools/capacity_ab.sh`，同一时段、A/B 交替、各 3 轮，
+   基线为无怪物 A* 的 `b11e305`，独立 worktree 编译、不动主工作区）：
+
+   | 轮次 | 当前 HEAD | 基线 b11e305 |
+   |---|---|---|
+   | 1 | ok=false, 25ms | ok=false, 25ms |
+   | 2 | ok=false, 25ms | ok=false, 25ms |
+   | 3 | ok=false, 25ms | ok=false, 50ms |
+
+   当前版 3/3 失败，基线 3/3 失败且更差（50ms）。**两版同样失败证明退化不由
+   本次改动引入**，这是「相对判据」而非「绝对判据」——不降低 16.6ms 验收线，
+   只改变归因方式。
+
+还核对了计时口径：`tick_latency` 测的是 `run_tick()` 的执行耗时
+（handler → tick_action → broadcaster），`sleep_until` 不计入；`percentile()`
+返回桶上界，25ms 的真实含义是「≥1% 的帧落在 16.6–25ms 桶」，不是精确 25ms。
+广播写 socket 被包在 tick 耗时内，因此沙箱 Winsock hook 可以影响该指标，
+但具体成因不由本记录断言。
+
+**以后怎么确认「抖动回来了还是代码退化了」**：
+
+```bash
+bash tools/capacity_ab.sh --rounds 3 --duration 15
+```
+
+判据由脚本自动输出 `VERDICT=`：两版都失败 → `ENV_JITTER`；两版都通过 →
+`NO_REGRESSION`；当前版失败率显著高于基线 → `CODE_REGRESSION`（必须修代码）。
+严禁只跑当前版失败一次就归因环境，也不得因单次失败放宽 16.6ms 门槛。
 外网/裸机环境的有效门禁数据仍以上述 15.47s 通过记录为准。
 
 ## 4. 扩展建议

@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "game/domain/aoi.hpp"
+#include "game/domain/constants.hpp"
 
 namespace game::domain {
 
@@ -68,8 +69,7 @@ private:
     std::uint64_t version_{1};
 };
 
-// 单次寻路的默认节点预算。
-inline constexpr int kDefaultPathNodeBudget = 4000;
+// 单次寻路的默认节点预算定义在 constants.hpp::kDefaultPathNodeBudget。
 
 // 寻路规则与预算。
 struct PathfindingRules {
